@@ -1,0 +1,200 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Shisa user guide</title>
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#ffffff,#0c1412);--ink:light-dark(#0f1a17,#e6eee9);--muted:light-dark(#4d5d57,#a2b3ac);--rule:light-dark(#d6dfda,#27362f);--band:light-dark(#00463c,#06302a);--line:light-dark(#00463c,#86d3b3);--node:light-dark(#e6f5c8,#16302a);--coral:light-dark(#c8402b,#ff8a75);--panel:light-dark(#f3f7f4,#111c19);--pop:light-dark(#ffffff,#17241f)}
+*{box-sizing:border-box;min-width:0}
+html{scroll-padding-top:72px}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 Inter,system-ui,-apple-system,"Segoe UI",sans-serif;overflow-x:clip}
+h1,h2{font-family:"Inter Tight",Inter,system-ui,-apple-system,sans-serif;letter-spacing:-.02em;line-height:1.1;text-wrap:balance}
+h1{font-size:clamp(34px,5vw,52px);margin:0 0 14px;font-weight:700}
+h2{font-size:clamp(26px,3.2vw,34px);margin:0 0 14px;font-weight:700}
+p{margin:0 0 12px;max-width:72ch}
+a{color:var(--line)}
+code{font:14px/1.45 ui-monospace,"SF Mono",Menlo,monospace;overflow-wrap:anywhere}
+.band{padding-block:clamp(28px,4vw,56px);padding-left:max(5vw,16px,env(safe-area-inset-left,0px));padding-right:max(5vw,16px,env(safe-area-inset-right,0px))}
+.wrap{max-width:1100px;margin:0 auto}
+header.band{background:var(--band);color:#fff;--bg:var(--band);--ink:#fff;--muted:#cfe3d9;--line:#e6f5c8;--node:rgba(255,255,255,.09);--coral:#ff8f7d;padding-bottom:28px}
+header .lede{font-size:18px;max-width:68ch;color:#eaf4ee}
+header a{color:#e6f5c8}
+nav{background:var(--bg);border-bottom:1px solid var(--rule);z-index:5}
+nav .scroll{display:flex;gap:4px;white-space:nowrap;padding:8px max(5vw,16px);max-width:calc(1100px + 10vw);margin:0 auto}
+nav a{flex:none;text-decoration:none;color:var(--ink);font-size:14px;padding:8px 10px;border-radius:6px}
+nav a:hover,nav a:focus-visible{background:var(--panel)}
+@media(min-width:900px){nav{position:sticky;top:0}}
+section{border-bottom:1px solid var(--rule)}
+.rules{margin:6px 0 12px;padding-left:20px}
+.rules li{margin:4px 0}
+.note{border-left:3px solid var(--coral);padding:4px 0 4px 12px;margin:12px 0}
+.scroll{overflow-x:auto}
+.g{text-decoration:underline dotted;text-decoration-color:color-mix(in srgb,currentColor 55%,transparent);text-underline-offset:3px;cursor:help;border-radius:3px}
+.g:focus-visible{outline:2px solid var(--line);outline-offset:2px}
+.g[aria-expanded=true]{background:var(--node)}
+#pop{position:absolute;z-index:20;width:min(340px,calc(100vw - 24px));background:var(--pop);color:var(--ink);border:1px solid var(--rule);border-radius:10px;padding:12px 14px;box-shadow:0 6px 22px rgba(0,0,0,.18);font-size:14.5px;line-height:1.5}
+#pop[hidden]{display:none}
+#pop b{display:block;margin-bottom:4px;font-family:"Inter Tight",Inter,system-ui,sans-serif}
+#pop p{margin:0 0 6px}
+#pop a{font-size:14px}
+dl.gl{display:grid;grid-template-columns:minmax(0,14em) minmax(0,1fr);gap:6px 18px;margin:10px 0}
+dl.gl dt{font-weight:600}
+dl.gl dd{margin:0;color:var(--ink)}
+@media(max-width:600px){dl.gl{grid-template-columns:minmax(0,1fr)}dl.gl dd{margin-bottom:8px}}
+</style>
+</head>
+<body>
+
+<header class="band">
+<div class="wrap">
+<h1>Shisa user guide</h1>
+<p class="lede">Shisa encrypts credential files and asks for <span class="g" data-g="touchid">Touch ID</span> when a program opens one. Your programs continue to use the same file paths.</p>
+<p>Each protected path becomes a <span class="g" data-g="symlink">symbolic link</span> to a read-only volume. Shisa uses <span class="g" data-g="fskit">FSKit</span> to make protected files available during an approval. The encrypted files stay in your <a href="#recovery">vault</a>.</p>
+</div>
+</header>
+
+<nav aria-label="Sections"><div class="scroll">
+<a href="#setup">Set up</a><a href="#files">Protect files</a><a href="#access">Approve access</a><a href="#manage">Manage files</a><a href="#app">The app</a><a href="#config">Settings</a><a href="#recovery">Back up and recover</a><a href="#limits">Protection limits</a><a href="#trouble">Troubleshooting</a><a href="#glossary">Glossary</a>
+</div></nav>
+
+<main>
+<section class="band" id="setup"><div class="wrap">
+<h2>Set up Shisa</h2>
+<ol class="rules">
+<li>Install Shisa and open it from Applications. If setup does not open, select <b>Finish Setup…</b> in <b>Overview</b>.</li>
+<li>When setup opens <span class="g" data-g="loginitems">Login Items</span>, turn on <b>Shisa</b>.</li>
+<li>In <span class="g" data-g="fse">File System Extensions</span>, turn on <b>Shisa FS</b>. Return to Shisa to continue.</li>
+<li>Choose whether to allow notifications. These alerts can show changes to protected files or problems with the vault.</li>
+<li>Select <b>Create Vault</b>. Save the <span class="g" data-g="recovery">recovery key</span> in your password manager. Shisa shows the full key once. Enter its last group to confirm that you saved it.</li>
+</ol>
+</div></section>
+
+<section class="band" id="files"><div class="wrap">
+<h2>Protect files and folders</h2>
+<p>In <b>Files</b>, select <b>Protect a File…</b> or <b>Protect a Folder…</b>. Select the file or folder and approve the request. Shisa encrypts each file and puts a link at its original path.</p>
+<p>Choose files with credentials that change infrequently, such as a private <span class="g" data-g="ssh">SSH</span> key. Keep files that programs rewrite or refresh frequently outside Shisa. Each file can be up to 2 MB.</p>
+<p>When you protect a folder, Shisa protects the files directly inside it and watches for new files. Subfolders are outside the watch. A new file stays unencrypted until you approve protection. An item that is too large or cannot be read also stays unencrypted.</p>
+<p class="note"><b>Backups can contain earlier copies of a file.</b> If an old copy may be exposed, replace that credential with a new one.</p>
+</div></section>
+
+<section class="band" id="access"><div class="wrap">
+<h2>Approve access</h2>
+<p>When a program opens a locked file, it can wait for up to 60 seconds for its request to appear. After the dialog appears, you have 15 seconds to answer by default. If you approve, the file is readable for 60 seconds by default. Opening or viewing the folder does not ask for approval.</p>
+<p>If you use retry mode, the first open fails while Shisa asks for approval. After you approve, try the operation again while the file is readable.</p>
+<p>A request names the file or group. Approve only requests you expect. After a refusal or timeout, automatic requests for the same file pause for 30 seconds by default.</p>
+<p>You can approve a file in <b>Files</b> or a <span class="g" data-g="group">group</span> in <b>Groups</b> before you start a program. To end all current approvals, select <b>Lock Now</b>.</p>
+<p>When an approval ends, new opens require another approval and reads through a file that is still open fail. A program can keep a copy of data it already read.</p>
+</div></section>
+
+<section class="band" id="manage"><div class="wrap">
+<h2>Manage protected files</h2>
+<ul class="rules">
+<li><b>Replace the content.</b> First save the new content to a separate file. Use the action in the protected file’s row to select the new content, then approve the change. Shisa keeps the previous content as an encrypted version.</li>
+<li><b>Organize files in groups.</b> In <b>Groups</b>, add files that you often use together. With <b>Unlock together</b> on, approval for one file in the group also makes the other active files in that group readable.</li>
+<li><b>Restore a deleted file.</b> Removing a protected link can mark the file as deleted. Shisa keeps the encrypted content so you can restore the link from <b>Files</b> when it still knows the original path.</li>
+<li><b>Remove protection.</b> Use the file’s row menu to put an ordinary file back at its original path. For a file in a watched folder, remove protection from the folder.</li>
+<li><b>Remove a deleted file permanently.</b> Use the action in the file’s row only when you no longer need its encrypted copy or previous versions.</li>
+</ul>
+<p>If you refuse a watched-folder request, Shisa waits before asking about more new files. The wait starts at 1 minute and can increase to 15 minutes after repeated refusals.</p>
+<p>If a program puts an ordinary file in place of a protected link, Shisa asks before it encrypts the replacement. Until you approve, the replacement remains an ordinary file.</p>
+</div></section>
+
+<section class="band" id="app"><div class="wrap">
+<h2>Use the Shisa app</h2>
+<dl class="gl">
+<dt>Overview</dt><dd>See which files are open, check for updates, and run checks on the vault and installation.</dd>
+<dt>Files</dt><dd>Protect files and folders. Use the row menu for file actions.</dd>
+<dt>Groups</dt><dd>Manage files that you use together and approve access to a group.</dd>
+<dt>Activity</dt><dd>Review the <span class="g" data-g="audit">audit log</span> for requests, approvals, refusals, and errors.</dd>
+<dt>Settings</dt><dd>Show or hide the menu bar icon, manage notifications, or quit the app. The menu bar icon shows when files are open or when there is a problem.</dd>
+<dt>About</dt><dd>See the installed version and signer, open this guide, or uninstall Shisa.</dd>
+</dl>
+<p>When you quit the app, your files stay protected. To hide the menu bar icon, use Shisa’s settings. Turning Shisa off in <span class="g" data-g="loginitems">Login Items</span> also stops its background service and makes protected files unavailable.</p>
+<p>To update, select <b>Check for Updates…</b> in <b>Overview</b>. To remove Shisa, select <b>Uninstall Shisa…</b> in <b>About</b>. Uninstalling restores protected files to ordinary files and keeps the vault folder.</p>
+</div></section>
+
+<section class="band" id="config"><div class="wrap">
+<h2>Advanced settings</h2>
+<p>The optional <code>config.json</code> file lives in <code>~/Library/Application Support/shisa</code>. Shisa supplies a default for each setting that you omit.</p>
+<dl class="gl">
+<dt>File access</dt><dd><code>gate_mode</code> controls whether the first open waits (<code>hold</code>, the default) or fails while Shisa asks for approval (<code>retry</code>).</dd>
+<dt>Approval timing</dt><dd><code>window_seconds</code> sets the default access time (60 seconds). <code>open_queue_seconds</code> sets how long an open can wait for its request to appear (60 seconds at most). <code>hold_seconds</code> sets how long the dialog waits for your answer (15 seconds at most). <code>deny_cooloff_seconds</code> sets the pause after a refusal (30 seconds by default).</dd>
+<dt>Longer access</dt><dd><code>max_approve_seconds</code> and <code>max_lease_seconds</code> limit access for explicit approvals and running jobs. Both default to 8 hours.</dd>
+<dt>Link checks</dt><dd><code>link_check_seconds</code> sets how often Shisa checks for missing or replaced links when macOS sends no change notification. It defaults to 30 seconds.</dd>
+</dl>
+</div></section>
+
+<section class="band" id="recovery"><div class="wrap">
+<h2>Back up and recover your vault</h2>
+<p>Back up <code>~/Library/Application Support/shisa</code> and keep the <span class="g" data-g="recovery">recovery key</span> separately. A backup of the vault folder does not contain a usable decryption key.</p>
+<p>Normal access uses keys bound to this Mac’s <span class="g" data-g="se">Secure Enclave</span>. If the Mac is lost or erased, you need both a copy of the vault and its recovery key. Follow the recovery procedure in the Shisa manual to extract the files to a folder you choose. Recovered files are ordinary, unencrypted files.</p>
+<p>Shisa shows a new recovery key once. Keep the complete key. The setup assistant asks for its last group immediately after it shows the full key. Enter an administrator password only in a macOS authorization dialog.</p>
+</div></section>
+
+<section class="band" id="limits"><div class="wrap">
+<h2>Protection limits</h2>
+<ul class="rules">
+<li>While a file is approved, other programs running as your user can read it. The approval dialog identifies the file or group.</li>
+<li>A program can keep or send data it read during an approval. Locking the vault cannot take back that data.</li>
+<li>A program running as your user can remove a link or damage the vault folder. Keep a backup in case your files become unavailable.</li>
+<li>Shisa does not protect files from an administrator with <span class="g" data-g="root">root</span> access or remove unencrypted copies that already exist elsewhere.</li>
+</ul>
+</div></section>
+
+<section class="band" id="trouble"><div class="wrap">
+<h2>Troubleshoot access</h2>
+<p>Open <b>Overview</b> and select <b>Check Again</b> to see any failed checks and the steps to correct them.</p>
+<ul class="rules">
+<li><b>All protected paths say “No such file or directory.”</b> Check that Shisa is on in <span class="g" data-g="loginitems">Login Items</span> and Shisa FS is on in <span class="g" data-g="fse">File System Extensions</span>. If setup is incomplete, open <b>Finish Setup…</b>.</li>
+<li><b>A program gets “Permission denied” after a refusal.</b> Wait for the request pause to end, then try again. You can also approve the file first from <b>Files</b>.</li>
+<li><b>A request appears unexpectedly.</b> Deny it. Open <b>Activity</b> to see which file the request named and when it occurred.</li>
+<li><b>A program cannot write to a protected file.</b> The protected volume is read-only. <a href="#manage">Replace the content</a> from the app.</li>
+<li><b>A new file in a watched folder is still unencrypted.</b> Check for an approval request and verify that the file meets the <a href="#files">requirements</a>.</li>
+</ul>
+</div></section>
+
+<section class="band" id="glossary"><div class="wrap">
+<h2>Glossary</h2>
+<dl class="gl" id="gl"></dl>
+</div></section>
+</main>
+
+<div id="pop" role="dialog" aria-modal="false" aria-labelledby="pop-h" hidden><b id="pop-h"></b><p id="pop-p"></p><a id="pop-a" target="_blank" rel="noopener">Documentation</a></div>
+
+<script>
+{
+const G={
+touchid:["Touch ID","The Mac’s fingerprint approval feature. Shisa uses macOS authorization to ask before it makes a protected file readable."],
+symlink:["Symbolic link","A small file that points to another path. Shisa puts one at the original path so programs can find the protected file."],
+fskit:["FSKit","Apple’s framework for file systems. Shisa uses it to present protected files at their usual paths.","https://developer.apple.com/documentation/fskit"],
+loginitems:["Login Items","The part of macOS System Settings that controls which apps and background services start when you log in. Shisa uses this setting to start its background service."],
+fse:["File System Extensions","The part of System Settings that controls which file system extensions can run. Turn on Shisa FS here to make protected files available."],
+recovery:["Recovery key","A secret that can decrypt a copy of your vault without the original Mac. Save it separately from the vault backup."],
+ssh:["SSH","Secure Shell is a way to connect to another computer. A private SSH key is a credential that Shisa can protect."],
+group:["Group","A named set of files. A group lets you approve access to several files together."],
+audit:["Audit log","A record of Shisa events such as approvals and refusals. It does not contain the contents of your credential files."],
+se:["Secure Enclave","A security processor that protects device keys. Shisa uses keys bound to this Mac for normal access to the vault.","https://support.apple.com/guide/security/secure-enclave-sec59b0b31ff/web"],
+root:["Root","The macOS account with full system privileges. An administrator can use these privileges to change system and user files."]
+};
+const esc=s=>String(s).replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const pop=document.getElementById('pop'),ph=document.getElementById('pop-h'),pp=document.getElementById('pop-p'),pa=document.getElementById('pop-a');
+let cur=null;
+function closePop(back){if(!cur)return;pop.hidden=true;cur.setAttribute('aria-expanded','false');if(back)cur.focus();cur=null}
+function openPop(el){const e=G[el.dataset.g];if(!e)return;if(cur===el){closePop(false);return}closePop(false);cur=el;
+ph.textContent=e[0];pp.textContent=e[1];if(e[2]){pa.href=e[2];pa.hidden=false}else pa.hidden=true;
+pop.hidden=false;el.setAttribute('aria-expanded','true');
+const r=el.getClientRects()[0]||el.getBoundingClientRect(),vw=document.documentElement.clientWidth,w=pop.offsetWidth,h=pop.offsetHeight;
+let x=Math.min(Math.max(8,r.left),vw-w-8),y=r.bottom+6;if(y+h>window.innerHeight-8&&r.top-h-6>8)y=r.top-h-6;
+pop.style.left=(x+window.scrollX)+'px';pop.style.top=(y+window.scrollY)+'px'}
+for(const el of document.querySelectorAll('.g')){el.tabIndex=0;el.setAttribute('role','button');el.setAttribute('aria-expanded','false');el.setAttribute('aria-controls','pop');
+el.addEventListener('click',ev=>{ev.stopPropagation();openPop(el)});
+el.addEventListener('keydown',ev=>{if(ev.key==='Enter'||ev.key===' '){ev.preventDefault();openPop(el)}})}
+document.addEventListener('click',ev=>{if(cur&&!pop.contains(ev.target))closePop(false)});
+document.addEventListener('keydown',ev=>{if(ev.key==='Escape')closePop(true)});
+window.addEventListener('resize',()=>closePop(false));
+document.getElementById('gl').innerHTML=Object.keys(G).sort((a,b)=>G[a][0].localeCompare(G[b][0])).map(k=>`<dt>${esc(G[k][0])}</dt><dd>${esc(G[k][1])}${G[k][2]?` <a href="${esc(G[k][2])}" target="_blank" rel="noopener">Docs</a>`:''}</dd>`).join('');
+}
+</script>
+</body>
+</html>

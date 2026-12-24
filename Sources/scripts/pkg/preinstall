@@ -1,0 +1,54 @@
+#!/bin/sh
+set -u
+PATH=/usr/bin:/bin:/usr/sbin:/sbin
+export PATH
+
+here=$(dirname "$0")
+. "$here/postinstall-lib.sh"
+shisa_pkg_layout "$here/pkg.conf" || { echo "preinstall: invalid package identity"; exit 1; }
+script_name=preinstall
+
+prepare_log
+begin_install_result
+say "start: Shisa $flavor, target ${3:-?}, USER=${USER:-}"
+
+if [ "${3:-}" != / ]; then
+  fail_install_result "Shisa installs only on the startup volume" "Select the startup volume and try again"
+  exit 1
+fi
+
+minimum_macos=$(sed -n 's/^minimum_macos=//p' "$here/pkg.conf")
+macos=$(sw_vers -productVersion)
+is_macos_version() {
+  printf '%s\n' "$1" | grep -qxE '[0-9]+(\.[0-9]+){0,2}'
+}
+if ! is_macos_version "$minimum_macos" || ! is_macos_version "$macos"; then
+  fail_install_result "Cannot check the macOS version for this installer"
+  exit 1
+fi
+if ! awk -v current="$macos" -v minimum="$minimum_macos" 'BEGIN {
+  split(current, have, ".")
+  split(minimum, need, ".")
+  for (part = 1; part <= 3; part++) {
+    if (have[part] + 0 < need[part] + 0) exit 1
+    if (have[part] + 0 > need[part] + 0) exit 0
+  }
+}'; then
+  fail_install_result "Shisa requires macOS $minimum_macos or later. This Mac runs macOS $macos" \
+    "Update macOS to $minimum_macos or later and try again"
+  exit 1
+fi
+
+find_user
+if ! recover_install || ! remove_incoming; then
+  fail_install_result "cannot repair the interrupted install" "Check the install folder before you try again"
+  exit 1
+fi
+if [ -d "$app" ]; then
+  if [ -z "$user" ] || [ -z "${INSTALLER_TEMP:-}" ] || [ ! -d "$INSTALLER_TEMP" ] ||
+    ! copy_manifest "$home/Library/Application Support/$app_id/pending-manifest.json" "$INSTALLER_TEMP/pending-manifest.json"; then
+    fail_install_result "no release manifest for an install over an earlier Shisa (D6)" "Sign in and install the update through Shisa"
+    exit 1
+  fi
+fi
+exit 0

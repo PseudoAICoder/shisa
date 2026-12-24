@@ -1,0 +1,395 @@
+name: Shisa
+options:
+  deploymentTarget:
+    macOS: "27.0"
+packages:
+  shisa:
+    path: ${SHISA_PACKAGE_ROOT}
+  swift-argument-parser:
+    url: https://github.com/apple/swift-argument-parser
+    from: 1.5.0
+  Sparkle:
+    url: https://github.com/sparkle-project/Sparkle
+    exactVersion: 2.10.1
+settings:
+  base:
+    SHISA_SOURCE_ROOT: ${SHISA_PACKAGE_ROOT}
+    DEVELOPMENT_TEAM: $(SHISA_TEAM)
+    SHISA_TEAM: ${SHISA_GEN_TEAM}
+    SHISA_BASE_BUNDLE_ID: ${SHISA_GEN_BUNDLE_ID}
+    SWIFT_VERSION: "6.0"
+    MACOSX_DEPLOYMENT_TARGET: "27.0"
+    ENABLE_HARDENED_RUNTIME: YES
+    CODE_SIGN_INJECT_BASE_ENTITLEMENTS: NO
+    ENABLE_DEBUG_DYLIB: NO
+    MARKETING_VERSION: 0.2.23
+    CURRENT_PROJECT_VERSION: "25"
+  configs:
+    Debug:
+      CODE_SIGN_STYLE: Manual
+      SHISA_MANIFEST_KEYS: ${SHISA_GEN_DEBUG_MANIFEST_KEYS}
+      SHISA_EPOCH: ${SHISA_GEN_DEBUG_EPOCH}
+      SHISA_PREVIOUS_EPOCH: ${SHISA_GEN_DEBUG_PREVIOUS_EPOCH}
+      SHISA_DAEMON_ENTITLEMENTS: ${SHISA_GEN_DEBUG_DAEMON_ENTITLEMENTS}
+      SHISA_ID: $(SHISA_BASE_BUNDLE_ID).debug
+      SHISA_CODESIGN_KEYCHAIN: ${SHISA_GEN_DEBUG_APPLICATION_KEYCHAIN}
+      OTHER_CODE_SIGN_FLAGS: '--timestamp=none --keychain "$(SHISA_CODESIGN_KEYCHAIN)"'
+      SHISA_FEED_URL: ${SHISA_GEN_DEBUG_FEED_URL}
+      SHISA_ED_PUBLIC_KEY: ${SHISA_GEN_DEBUG_FEED_KEY}
+      SHISA_DISPLAY_NAME: ${SHISA_GEN_DEBUG_DISPLAY_NAME}
+      SHISA_FS_SHORT_NAME: ${SHISA_GEN_DEBUG_FS_NAME}
+      SHISA_DAEMON_PROFILE: ${SHISA_GEN_DEBUG_DAEMON_PROFILE}
+      SHISA_FS_PROFILE: ${SHISA_GEN_DEBUG_FS_PROFILE}
+      SWIFT_ACTIVE_COMPILATION_CONDITIONS: DEBUG
+    Release:
+      SHISA_MANIFEST_KEYS: ${SHISA_GEN_RELEASE_MANIFEST_KEYS}
+      SHISA_EPOCH: ${SHISA_GEN_RELEASE_EPOCH}
+      SHISA_PREVIOUS_EPOCH: ${SHISA_GEN_RELEASE_PREVIOUS_EPOCH}
+      SHISA_DAEMON_ENTITLEMENTS: ${SHISA_GEN_RELEASE_DAEMON_ENTITLEMENTS}
+      SHISA_ID: $(SHISA_BASE_BUNDLE_ID)
+      SHISA_FEED_URL: ${SHISA_GEN_RELEASE_FEED_URL}
+      SHISA_ED_PUBLIC_KEY: ${SHISA_GEN_RELEASE_FEED_KEY}
+      SHISA_DISPLAY_NAME: ${SHISA_GEN_RELEASE_DISPLAY_NAME}
+      SHISA_FS_SHORT_NAME: ${SHISA_GEN_RELEASE_FS_NAME}
+      CODE_SIGN_STYLE: Manual
+      SHISA_APP_PROFILE: ${SHISA_GEN_RELEASE_APP_PROFILE}
+      SHISA_DAEMON_PROFILE: ${SHISA_GEN_RELEASE_DAEMON_PROFILE}
+      SHISA_FS_PROFILE: ${SHISA_GEN_RELEASE_FS_PROFILE}
+      SHISA_CODESIGN_KEYCHAIN: ${SHISA_GEN_RELEASE_APPLICATION_KEYCHAIN}
+      OTHER_CODE_SIGN_FLAGS: '--timestamp --keychain "$(SHISA_CODESIGN_KEYCHAIN)"'
+targets:
+  Shisa:
+    type: application
+    platform: macOS
+    sources:
+      - path: Apps/Shisa
+      - path: Apps/Icon/AppIcon.icns
+        buildPhase: resources
+      - path: Apps/Icon/MenuBar/MenuBarTemplate.png
+        buildPhase: resources
+      - path: Apps/Icon/MenuBar/MenuBarTemplate@2x.png
+        buildPhase: resources
+      - path: Apps/Icon/MenuBar/MenuBarColor.png
+        buildPhase: resources
+      - path: Apps/Icon/MenuBar/MenuBarColor@2x.png
+        buildPhase: resources
+    dependencies:
+      - package: shisa
+        product: ShisaCore
+      - package: shisa
+        product: ShisaClient
+      - package: shisa
+        product: ShisaAppKit
+      - target: ShisaDaemon
+        embed: true
+        codeSign: false
+        copy:
+          destination: wrapper
+          subpath: Contents/Helpers
+      - target: ShisaCLI
+        embed: true
+        codeSign: false
+        copy:
+          destination: wrapper
+          subpath: Contents/Helpers
+      - target: ShisaVerifyRelease
+        embed: true
+        codeSign: false
+        copy:
+          destination: wrapper
+          subpath: Contents/Helpers
+      - target: ShisaLauncher
+        embed: true
+        codeSign: false
+        copy:
+          destination: wrapper
+          subpath: Contents/Helpers
+      - package: shisa
+        product: ShisaRelease
+      - package: Sparkle
+      - target: ShisaFS
+        embed: true
+        codeSign: true
+    postBuildScripts:
+      - name: LaunchAgent plists
+        basedOnDependencyAnalysis: true
+        inputFiles:
+          - $(SHISA_SOURCE_ROOT)/Apps/LaunchAgent/daemon.plist.in
+          - $(SHISA_SOURCE_ROOT)/Apps/LaunchAgent/app.plist.in
+        outputFiles:
+          - $(TARGET_BUILD_DIR)/$(CONTENTS_FOLDER_PATH)/Library/LaunchAgents/$(SHISA_ID).daemon.plist
+          - $(TARGET_BUILD_DIR)/$(CONTENTS_FOLDER_PATH)/Library/LaunchAgents/$(SHISA_ID).app.plist
+        script: |
+          set -eu
+          fill() {
+            mkdir -p "$(dirname "$2")"
+            sed -e "s/@SHISA_ID@/${SHISA_ID}/g" -e "s/@SHISA_TEAM@/${SHISA_TEAM}/g" "$1" > "$2"
+            plutil -lint "$2"
+          }
+          fill "${SCRIPT_INPUT_FILE_0}" "${SCRIPT_OUTPUT_FILE_0}"
+          fill "${SCRIPT_INPUT_FILE_1}" "${SCRIPT_OUTPUT_FILE_1}"
+      - name: Uninstall script
+        basedOnDependencyAnalysis: true
+        inputFiles:
+          - $(SHISA_SOURCE_ROOT)/Sources/scripts/uninstall-root.sh
+          - $(SHISA_SOURCE_ROOT)/Sources/scripts/pkg/postinstall-lib.sh
+        outputFiles:
+          - $(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/uninstall-root.sh
+          - $(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/pkg/postinstall-lib.sh
+        script: |
+          set -eu
+          install -m 755 "${SCRIPT_INPUT_FILE_0}" "${SCRIPT_OUTPUT_FILE_0}"
+          mkdir -p "$(dirname "${SCRIPT_OUTPUT_FILE_1}")"
+          install -m 644 "${SCRIPT_INPUT_FILE_1}" "${SCRIPT_OUTPUT_FILE_1}"
+      - name: Manifest keys
+        basedOnDependencyAnalysis: true
+        inputFiles:
+          - $(SHISA_MANIFEST_KEYS)
+        outputFiles:
+          - $(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/manifest-keys.json
+        script: |
+          set -eu
+          plutil -convert xml1 -o /dev/null "${SCRIPT_INPUT_FILE_0}"
+          cp "${SCRIPT_INPUT_FILE_0}" "${SCRIPT_OUTPUT_FILE_0}"
+      - name: User guide
+        basedOnDependencyAnalysis: true
+        inputFiles:
+          - $(SHISA_SOURCE_ROOT)/docs/user-guide.html
+        outputFiles:
+          - $(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/user-guide.html
+        script: |
+          set -eu
+          cp "${SCRIPT_INPUT_FILE_0}" "${SCRIPT_OUTPUT_FILE_0}"
+      - name: Generate CLI documentation
+        basedOnDependencyAnalysis: true
+        inputFiles:
+          - $(SHISA_SOURCE_ROOT)/tools/build/helpers/cli-docs.sh
+          - $(BUILT_PRODUCTS_DIR)/shisa
+          - $(PROJECT_FILE_PATH)/project.xcworkspace/xcshareddata/swiftpm/Package.resolved
+        outputFiles:
+          - $(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/shisa.1
+          - $(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/cli.md
+          - $(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/shisa.json
+        script: |
+          set -eu
+          packages="$(cd "$BUILD_DIR/../.." && pwd)/SourcePackages/checkouts"
+          "${SCRIPT_INPUT_FILE_0}" "${SCRIPT_INPUT_FILE_1}" "$(dirname "${SCRIPT_OUTPUT_FILE_0}")" "${TARGET_TEMP_DIR}/cli-docs" "$packages/swift-argument-parser"
+      - name: Sign Sparkle helpers
+        basedOnDependencyAnalysis: true
+        inputFiles:
+          - $(TARGET_BUILD_DIR)/$(FRAMEWORKS_FOLDER_PATH)/Sparkle.framework
+        outputFiles:
+          - $(DERIVED_FILE_DIR)/sparkle-helpers-signed.stamp
+        script: |
+          set -eu
+          framework="${TARGET_BUILD_DIR}/${FRAMEWORKS_FOLDER_PATH}/Sparkle.framework"
+          [ -d "$framework/Versions/B" ] || { echo "error: Sparkle.framework is not embedded" >&2; exit 1; }
+          rm -rf "$framework/XPCServices" "$framework/Versions/B/XPCServices"
+          if [ "${CODE_SIGNING_ALLOWED:-YES}" = NO ] || [ -z "${EXPANDED_CODE_SIGN_IDENTITY:-}" ]; then
+            touch "${SCRIPT_OUTPUT_FILE_0}"
+            exit 0
+          fi
+          set -- --force --options runtime --sign "$EXPANDED_CODE_SIGN_IDENTITY"
+          if [ -n "${SHISA_CODESIGN_KEYCHAIN:-}" ]; then
+            set -- "$@" --keychain "$SHISA_CODESIGN_KEYCHAIN"
+          fi
+          [ "$CONFIGURATION" = Release ] && set -- "$@" --timestamp
+          codesign "$@" "$framework/Versions/B/Autoupdate"
+          codesign "$@" "$framework/Versions/B/Updater.app"
+          codesign "$@" "$framework"
+          touch "${SCRIPT_OUTPUT_FILE_0}"
+    info:
+      path: ${SHISA_GENERATED_SETTINGS}/Shisa-Info.plist
+      properties:
+        ShisaTeamIdentifier: $(SHISA_TEAM)
+        ShisaBaseBundleIdentifier: $(SHISA_BASE_BUNDLE_ID)
+        CFBundleName: $(SHISA_DISPLAY_NAME)
+        CFBundleDisplayName: $(SHISA_DISPLAY_NAME)
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        CFBundleIconFile: AppIcon
+        LSUIElement: true
+        ShisaSecurityEpoch: $(SHISA_EPOCH)
+        SUFeedURL: $(SHISA_FEED_URL)
+        SUPublicEDKey: $(SHISA_ED_PUBLIC_KEY)
+        SURequireSignedFeed: true
+        SUVerifyUpdateBeforeExtraction: true
+        SUEnableAutomaticChecks: true
+        SUAutomaticallyUpdate: true
+        SUScheduledCheckInterval: 86400
+    entitlements:
+      path: ${SHISA_GENERATED_SETTINGS}/Shisa.entitlements
+      properties:
+        com.apple.security.application-groups:
+          - $(SHISA_TEAM).$(SHISA_ID)
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: $(SHISA_ID)
+        PRODUCT_NAME: Shisa
+        PRODUCT_MODULE_NAME: ShisaApp
+      configs:
+        Release:
+          PROVISIONING_PROFILE_SPECIFIER: $(SHISA_APP_PROFILE)
+  ShisaDaemon:
+    type: application
+    platform: macOS
+    sources:
+      - path: Apps/ShisaDaemon
+      - path: Apps/Icon/AppIcon.icns
+        buildPhase: resources
+    dependencies:
+      - package: shisa
+        product: ShisaDaemonKit
+    info:
+      path: ${SHISA_GENERATED_SETTINGS}/ShisaDaemon-Info.plist
+      properties:
+        ShisaTeamIdentifier: $(SHISA_TEAM)
+        ShisaBaseBundleIdentifier: $(SHISA_BASE_BUNDLE_ID)
+        CFBundleName: $(SHISA_DISPLAY_NAME) Daemon
+        CFBundleDisplayName: $(SHISA_DISPLAY_NAME) Daemon
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        CFBundleIconFile: AppIcon
+        LSBackgroundOnly: true
+        ShisaSecurityEpoch: $(SHISA_EPOCH)
+        ShisaPreviousSecurityEpoch: $(SHISA_PREVIOUS_EPOCH)
+    settings:
+      base:
+        CODE_SIGN_ENTITLEMENTS: $(SHISA_SOURCE_ROOT)/Apps/ShisaDaemon/Entitlements/$(SHISA_DAEMON_ENTITLEMENTS).entitlements
+        PRODUCT_BUNDLE_IDENTIFIER: $(SHISA_ID).daemon
+        PRODUCT_NAME: ShisaDaemon
+        EXECUTABLE_NAME: shisad
+      configs:
+        Debug:
+          PROVISIONING_PROFILE_SPECIFIER: $(SHISA_DAEMON_PROFILE)
+        Release:
+          PROVISIONING_PROFILE_SPECIFIER: $(SHISA_DAEMON_PROFILE)
+  ShisaLauncher:
+    type: application
+    platform: macOS
+    sources:
+      - path: Apps/ShisaLauncher
+      - path: Apps/Icon/AppIcon.icns
+        buildPhase: resources
+    dependencies:
+      - package: shisa
+        product: ShisaCore
+    info:
+      path: ${SHISA_GENERATED_SETTINGS}/ShisaLauncher-Info.plist
+      properties:
+        ShisaTeamIdentifier: $(SHISA_TEAM)
+        ShisaBaseBundleIdentifier: $(SHISA_BASE_BUNDLE_ID)
+        CFBundleName: $(SHISA_DISPLAY_NAME)
+        CFBundleDisplayName: $(SHISA_DISPLAY_NAME)
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        CFBundleIconFile: AppIcon
+        LSUIElement: true
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: $(SHISA_ID).launcher
+        PRODUCT_NAME: ShisaLauncher
+        CODE_SIGN_STYLE: Manual
+        PROVISIONING_PROFILE_SPECIFIER: ""
+        ENTITLEMENTS_REQUIRED: NO
+  ShisaCLI:
+    type: tool
+    platform: macOS
+    sources:
+      - path: Sources/shisa
+    dependencies:
+      - package: shisa
+        product: ShisaClient
+      - package: shisa
+        product: ShisaCore
+      - package: shisa
+        product: ShisaRelease
+      - package: swift-argument-parser
+        product: ArgumentParser
+    info:
+      path: ${SHISA_GENERATED_SETTINGS}/ShisaCLI-Info.plist
+      properties:
+        ShisaTeamIdentifier: $(SHISA_TEAM)
+        ShisaBaseBundleIdentifier: $(SHISA_BASE_BUNDLE_ID)
+    settings:
+      base:
+        CREATE_INFOPLIST_SECTION_IN_BINARY: YES
+        PRODUCT_BUNDLE_IDENTIFIER: $(SHISA_ID).cli
+        PRODUCT_NAME: shisa
+        PRODUCT_MODULE_NAME: shisa
+        CODE_SIGN_STYLE: Manual
+        PROVISIONING_PROFILE_SPECIFIER: ""
+        ENTITLEMENTS_REQUIRED: NO
+        OTHER_CODE_SIGN_FLAGS: $(inherited) --identifier $(SHISA_ID).cli
+  ShisaVerifyRelease:
+    type: tool
+    platform: macOS
+    sources:
+      - path: Sources/shisa-verify-release
+    dependencies:
+      - package: shisa
+        product: ShisaRelease
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: $(SHISA_ID).verify-release
+        PRODUCT_NAME: shisa-verify-release
+        PRODUCT_MODULE_NAME: shisa_verify_release
+        CODE_SIGN_STYLE: Manual
+        PROVISIONING_PROFILE_SPECIFIER: ""
+        ENTITLEMENTS_REQUIRED: NO
+        OTHER_CODE_SIGN_FLAGS: $(inherited) --identifier $(SHISA_ID).verify-release
+  ShisaFS:
+    type: extensionkit-extension
+    platform: macOS
+    sources:
+      - path: Apps/ShisaFS
+      - path: Apps/Icon/AppIcon.icns
+        buildPhase: resources
+    dependencies:
+      - package: shisa
+        product: ShisaCore
+      - package: shisa
+        product: ShisaFSProtocol
+      - package: shisa
+        product: ShisaXPC
+    info:
+      path: ${SHISA_GENERATED_SETTINGS}/ShisaFS-Info.plist
+      properties:
+        ShisaTeamIdentifier: $(SHISA_TEAM)
+        ShisaBaseBundleIdentifier: $(SHISA_BASE_BUNDLE_ID)
+        CFBundleName: $(SHISA_DISPLAY_NAME) FS
+        CFBundleDisplayName: $(SHISA_DISPLAY_NAME) FS
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        CFBundleIconFile: AppIcon
+        EXAppExtensionAttributes:
+          EXExtensionPointIdentifier: com.apple.fskit.fsmodule
+          FSActivateOptionSyntax:
+            shortOptions: "o:"
+          FSMediaTypes: {}
+          FSPersonalities:
+            ShisaFS:
+              FSName: $(SHISA_DISPLAY_NAME) FS
+              FSfileObjectsAreCaseSensitive: true
+          FSRequiresSecurityScopedPathURLResources: false
+          FSShortName: $(SHISA_FS_SHORT_NAME)
+          FSSupportsBlockResources: false
+          FSSupportsGenericURLResources: false
+          FSSupportsPathURLs: true
+          FSSupportsServerURLs: false
+    entitlements:
+      path: ${SHISA_GENERATED_SETTINGS}/ShisaFS.entitlements
+      properties:
+        com.apple.developer.fskit.fsmodule: true
+        com.apple.security.app-sandbox: true
+        com.apple.security.application-groups:
+          - $(SHISA_TEAM).$(SHISA_ID)
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: $(SHISA_ID).fs
+        PRODUCT_NAME: ShisaFS
+      configs:
+        Debug:
+          PROVISIONING_PROFILE_SPECIFIER: $(SHISA_FS_PROFILE)
+        Release:
+          PROVISIONING_PROFILE_SPECIFIER: $(SHISA_FS_PROFILE)

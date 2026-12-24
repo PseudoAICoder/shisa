@@ -1,0 +1,386 @@
+import Foundation
+import FSKit
+import ShisaCore
+import ShisaFSProtocol
+
+final class ShisaItem: FSItem {
+    let path: String
+    let itemID: UInt64
+
+    init(path: String, itemID: UInt64) {
+        self.path = path
+        self.itemID = itemID
+        super.init()
+    }
+}
+
+/// The read-only vault volume (install spec 6.3). It holds no keys and keeps no file bytes: each call goes to
+/// `shisad`, which answers `lookup`, `getattr` and `enumerate` from its index, runs the gate for `open` and `upgrade`,
+/// and serves `read` only while the file's grant is live.
+final class ShisaVolume: FSVolume, FSVolume.Handler, FSVolume.PathConfOperations, FSVolume.DataCacheHandler, FSVolume.ReadWriteHandler,
+    @unchecked Sendable {
+    static let volumeName = BuildIdentity.productName
+    static let shortName: String = {
+        let attributes = Bundle.main.object(forInfoDictionaryKey: "EXAppExtensionAttributes") as? [String: Any]
+        guard let name = attributes?["FSShortName"] as? String, name == BuildIdentity.current.fileSystemShortName else {
+            fatalError("Missing or invalid FSShortName in Info.plist")
+        }
+        return name
+    }()
+
+    private let root = ShisaItem(path: ModulePath.root, itemID: FSItem.Identifier.rootDirectory.rawValue)
+    private let items: ModuleItemTable<ShisaItem>
+    private var source: (any VolumeSource)!
+
+    typealias SourceFactory = (@escaping @Sendable (ModuleEvent) -> Void, @escaping @Sendable () -> Void) -> any VolumeSource
+
+    init(resource: URL, makeSource: SourceFactory) {
+        items = ModuleItemTable(root: root, rootID: FSItem.Identifier.rootDirectory.rawValue, rootNode: Self.fallbackRootNode())
+        super.init(volumeID: FSVolume.Identifier(uuid: VolumeIdentity.uuid(forResource: resource)), volumeName: FSFileName(string: ShisaVolume.volumeName))
+        source = makeSource(
+            { [weak self] event in self?.handle(event) },
+            { [weak self] in self?.revokeAllFiles() }
+        )
+    }
+
+    private static func fallbackRootNode() -> ModuleNode {
+        ModuleNode(path: ModulePath.root, kind: .directory, fileID: nil, size: 0, permissions: 0o700, linkCount: 2,
+                   modified: Date().timeIntervalSince1970)
+    }
+
+    private func posix(_ code: Int32) -> NSError {
+        NSError(domain: NSPOSIXErrorDomain, code: Int(code))
+    }
+
+    private func caller(_ context: FSContext) -> ModuleCaller {
+        ModuleCaller(realUID: UInt32(exactly: context.realUserID) ?? .max, effectiveUID: UInt32(exactly: context.effectiveUserID) ?? .max)
+    }
+
+    var supportedVolumeCapabilities: FSVolume.SupportedCapabilities {
+        let capabilities = FSVolume.SupportedCapabilities()
+        capabilities.supportsPersistentObjectIDs = true
+        capabilities.supports64BitObjectIDs = true
+        capabilities.supportsFastStatFS = true
+        capabilities.caseFormat = .sensitive
+        capabilities.doesNotSupportSettingFilePermissions = true
+        return capabilities
+    }
+
+    var volumeStatistics: FSStatFSResult {
+        let statistics = FSStatFSResult(fileSystemTypeName: ShisaVolume.shortName)
+        statistics.blockSize = 4096
+        statistics.ioSize = 4096
+        statistics.totalBlocks = 1
+        statistics.usedBlocks = 1
+        return statistics
+    }
+
+    var maximumLinkCount: Int { 1 }
+    var maximumNameLength: Int { 255 }
+    var restrictsOwnershipChanges: Bool { true }
+    var truncatesLongNames: Bool { false }
+
+    private func attributes(of node: ModuleNode, id: UInt64) -> FSItem.Attributes {
+        let attributes = FSItem.Attributes()
+        attributes.uid = getuid()
+        attributes.gid = getgid()
+        attributes.type = node.kind == .directory ? .directory : .file
+        attributes.mode = UInt32(node.kind == .directory ? S_IFDIR : S_IFREG) | UInt32(node.permissions)
+        attributes.linkCount = node.linkCount
+        attributes.size = node.kind == .directory ? 0 : node.size
+        attributes.allocSize = attributes.size
+        attributes.fileID = FSItem.Identifier(id)
+        attributes.parentID = parentID(of: node.path)
+        attributes.flags = 0
+        let seconds = node.modified.rounded(.down)
+        let time = timespec(tv_sec: Int(seconds), tv_nsec: Int((node.modified - seconds) * 1_000_000_000))
+        attributes.modifyTime = time
+        attributes.changeTime = time
+        attributes.accessTime = time
+        attributes.birthTime = time
+        return attributes
+    }
+
+    private func parentID(of path: String) -> FSItem.Identifier {
+        if path == ModulePath.root { return .parentOfRoot }
+        let parent = ModulePath.parent(of: path)
+        guard parent != ModulePath.root, let id = items.id(path: parent) else { return .rootDirectory }
+        return FSItem.Identifier(id)
+    }
+
+    private func register(_ node: ModuleNode) -> (item: ShisaItem, id: UInt64) {
+        items.item(for: node) { ShisaItem(path: node.path, itemID: $0) }
+    }
+
+    func mount(options: FSTaskOptions, replyHandler: @escaping ((any Error)?) -> Void) {
+        replyHandler(nil)
+    }
+
+    func unmount(replyHandler: @escaping () -> Void) {
+        replyHandler()
+    }
+
+    func synchronize(flags: FSSyncFlags, replyHandler: @escaping ((any Error)?) -> Void) {
+        replyHandler(nil)
+    }
+
+    func activateVolume(options: FSTaskOptions, replyHandler: @escaping (FSActivateResult?, (any Error)?) -> Void) {
+        source.open()
+        replyHandler(FSActivateResult(rootItem: root), nil)
+    }
+
+    /// FSKit still sends `close` calls after `unmount`. This is the last call for the volume, so its connection ends here.
+    func deactivateVolume(options: FSDeactivateOptions, replyHandler: @escaping ((any Error)?) -> Void) {
+        source.close()
+        replyHandler(nil)
+    }
+
+    func lookupItem(named name: FSFileName, in directory: FSItem, context: FSContext,
+                    replyHandler: @escaping (FSLookupItemResult?, (any Error)?) -> Void) {
+        guard let directory = directory as? ShisaItem, let text = name.string else {
+            replyHandler(nil, posix(ENOENT))
+            return
+        }
+        source.send(.lookup(directory: directory.path, name: text)) { [self] result in
+            switch result.reply {
+            case .node(let node):
+                let (item, id) = register(node)
+                replyHandler(FSLookupItemResult(foundItem: item, itemName: name, itemAttributes: attributes(of: node, id: id)), nil)
+            case .failure(let code):
+                replyHandler(nil, posix(code))
+            default:
+                replyHandler(nil, posix(ENOENT))
+            }
+        }
+    }
+
+    func reclaimItem(_ item: FSItem, replyHandler: @escaping ((any Error)?) -> Void) {
+        if let item = item as? ShisaItem { items.forget(path: item.path) }
+        replyHandler(nil)
+    }
+
+    func getAttributes(_ desiredAttributes: FSItem.GetAttributesRequest, of item: FSItem, context: FSContext,
+                       replyHandler: @escaping (FSGetAttributesResult?, (any Error)?) -> Void) {
+        guard let item = item as? ShisaItem else {
+            replyHandler(nil, posix(EIO))
+            return
+        }
+        source.send(.attributes(path: item.path)) { [self] result in
+            switch result.reply {
+            case .node(let node):
+                let id = register(node).id
+                replyHandler(FSGetAttributesResult(attributes: attributes(of: node, id: id)), nil)
+            case .failure(let code):
+                replyHandler(nil, posix(code))
+            default:
+                if item === root, let node = items.node(path: ModulePath.root) {
+                    replyHandler(FSGetAttributesResult(attributes: attributes(of: node, id: item.itemID)), nil)
+                } else {
+                    replyHandler(nil, posix(EIO))
+                }
+            }
+        }
+    }
+
+    func setAttributes(_ newAttributes: FSItem.SetAttributesRequest, on item: FSItem, context: FSContext,
+                       replyHandler: @escaping (FSSetAttributesResult?, (any Error)?) -> Void) {
+        replyHandler(nil, posix(EROFS))
+    }
+
+    func enumerateDirectory(_ directory: FSItem, startingAt cookie: FSDirectoryCookie, verifier: FSDirectoryVerifier,
+                            attributes wanted: FSItem.GetAttributesRequest?, packer: FSDirectoryEntryPacker, context: FSContext,
+                            replyHandler: @escaping (FSEnumerateDirectoryResult?, (any Error)?) -> Void) {
+        guard let directory = directory as? ShisaItem else {
+            replyHandler(nil, posix(ENOTDIR))
+            return
+        }
+        source.send(.list(directory: directory.path)) { [self] result in
+            var listed: [ModuleEntry]
+            switch result.reply {
+            case .entries(let entries):
+                listed = entries
+            case .failure(let code):
+                replyHandler(nil, posix(code))
+                return
+            default:
+                guard directory === root else {
+                    replyHandler(nil, posix(EIO))
+                    return
+                }
+                listed = []
+            }
+            var rows: [(name: String, kind: FSItem.ItemType, id: FSItem.Identifier, attributes: FSItem.Attributes?)] = []
+            if wanted == nil {
+                rows.append((".", .directory, FSItem.Identifier(directory.itemID), nil))
+                rows.append(("..", .directory, parentID(of: directory.path), nil))
+            }
+            for entry in listed {
+                let (_, id) = register(entry.node)
+                rows.append((entry.name, entry.node.kind == .directory ? .directory : .file, FSItem.Identifier(id),
+                             wanted == nil ? nil : attributes(of: entry.node, id: id)))
+            }
+            var index = Int(cookie.rawValue)
+            while index < rows.count {
+                let row = rows[index]
+                let packed = packer.packEntry(name: FSFileName(string: row.name), itemType: row.kind, itemID: row.id,
+                                              nextCookie: FSDirectoryCookie(rawValue: UInt64(index + 1)), attributes: row.attributes)
+                if !packed { break }
+                index += 1
+            }
+            replyHandler(FSEnumerateDirectoryResult(verifier: 1), nil)
+        }
+    }
+
+    func readSymbolicLink(_ item: FSItem, context: FSContext, replyHandler: @escaping (FSReadSymlinkResult?, (any Error)?) -> Void) {
+        replyHandler(nil, posix(EINVAL))
+    }
+
+    func createItem(named name: FSFileName, type: FSItem.ItemType, in directory: FSItem, attributes newAttributes: FSItem.SetAttributesRequest,
+                    context: FSContext, replyHandler: @escaping (FSCreateItemResult?, (any Error)?) -> Void) {
+        replyHandler(nil, posix(EROFS))
+    }
+
+    func createSymbolicLink(named name: FSFileName, in directory: FSItem, attributes newAttributes: FSItem.SetAttributesRequest,
+                            linkContents contents: FSFileName, context: FSContext,
+                            replyHandler: @escaping (FSCreateSymlinkResult?, (any Error)?) -> Void) {
+        replyHandler(nil, posix(EROFS))
+    }
+
+    func createLink(to item: FSItem, named name: FSFileName, in directory: FSItem, context: FSContext,
+                    replyHandler: @escaping (FSCreateLinkResult?, (any Error)?) -> Void) {
+        replyHandler(nil, posix(EROFS))
+    }
+
+    func renameItem(_ item: FSItem, inDirectory sourceDirectory: FSItem, named sourceName: FSFileName, to destinationName: FSFileName,
+                    inDirectory destinationDirectory: FSItem, overItem: FSItem?, context: FSContext,
+                    replyHandler: @escaping (FSRenameItemResult?, (any Error)?) -> Void) {
+        replyHandler(nil, posix(EROFS))
+    }
+
+    func removeItem(_ item: FSItem, named name: FSFileName, from directory: FSItem, context: FSContext,
+                    replyHandler: @escaping (FSRemoveItemResult?, (any Error)?) -> Void) {
+        replyHandler(nil, posix(EROFS))
+    }
+
+    func open(_ item: FSItem, modes: FSVolume.OpenModes, cacheMode: FSVolume.DataCacheMode, context: FSContext,
+              replyHandler: @escaping (FSOpenItemResult?, (any Error)?) -> Void) {
+        guard !modes.contains(.write) else {
+            replyHandler(nil, posix(EROFS))
+            return
+        }
+        gate(item, kind: .open, context: context) { [self] error in
+            guard let error else {
+                replyHandler(FSOpenItemResult(grantedCoherency: .noCache), nil)
+                downgrade(item)
+                return
+            }
+            replyHandler(nil, error)
+        }
+    }
+
+    func upgrade(_ item: FSItem, cacheMode: FSVolume.DataCacheMode, context: FSContext,
+                 replyHandler: @escaping (FSUpgradeItemResult?, (any Error)?) -> Void) {
+        guard cacheMode != .readWriteWithCache else {
+            replyHandler(nil, posix(EROFS))
+            return
+        }
+        gate(item, kind: .upgrade, context: context) { [self] error in
+            guard let error else {
+                replyHandler(FSUpgradeItemResult(grantedCoherency: .noCache), nil)
+                downgrade(item)
+                return
+            }
+            replyHandler(nil, error)
+        }
+    }
+
+    private func gate(_ item: FSItem, kind: ModuleOpenKind, context: FSContext, completion: @escaping ((any Error)?) -> Void) {
+        guard let item = item as? ShisaItem else {
+            completion(posix(EIO))
+            return
+        }
+        if item === root || items.node(path: item.path)?.kind == .directory {
+            completion(nil)
+            return
+        }
+        source.send(.open(path: item.path, caller: caller(context), write: false, kind: kind)) { [self] result in
+            switch result.reply {
+            case .opened:
+                completion(nil)
+            case .failure(let code):
+                completion(posix(code))
+            default:
+                completion(posix(EACCES))
+            }
+        }
+    }
+
+    /// After each `open` or `upgrade` reply, `.update` to `noCache` makes the next `open(2)` of the item by
+    /// any process reach the module as `upgrade`, so each open passes the gate.
+    private func downgrade(_ item: FSItem) {
+        guard let item = item as? ShisaItem, items.node(path: item.path)?.kind == .file else { return }
+        if let error = setCacheState(for: item, cacheMode: .none, coherencyType: .noCache, action: .update) {
+            log.error("downgrade of \(item.path, privacy: .public) failed: \(String(describing: error), privacy: .public)")
+        }
+    }
+
+    func close(_ item: FSItem, context: FSContext, replyHandler: @escaping () -> Void) {
+        replyHandler()
+        guard let item = item as? ShisaItem, items.node(path: item.path)?.kind == .file else { return }
+        source.send(.close(path: item.path, caller: caller(context))) { _ in }
+    }
+
+    func read(from item: FSItem, at offset: off_t, length: Int, into buffer: FSMutableFileDataBuffer,
+              replyHandler: @escaping (FSReadFileResult?, (any Error)?) -> Void) {
+        guard let item = item as? ShisaItem else {
+            replyHandler(nil, posix(EIO))
+            return
+        }
+        let wanted = min(length, buffer.length, ModuleWire.maxReadLength)
+        source.send(.read(path: item.path, offset: Int64(offset), length: wanted)) { [self] result in
+            switch result.reply {
+            case .bytes(let count):
+                var bytes = result.bytes ?? Data()
+                let copied = min(count, bytes.count, wanted)
+                if copied > 0 {
+                    buffer.withUnsafeMutableBytes { destination in
+                        bytes.copyBytes(to: destination.bindMemory(to: UInt8.self), from: 0..<copied)
+                    }
+                }
+                bytes.resetBytes(in: 0..<bytes.count)
+                let node = items.node(path: item.path) ?? ModuleNode(path: item.path, kind: .file, fileID: nil, size: 0, permissions: 0o400,
+                                                                     linkCount: 1, modified: 0)
+                replyHandler(FSReadFileResult(bytesRead: copied, itemAttributes: attributes(of: node, id: item.itemID)), nil)
+            case .failure(let code):
+                replyHandler(nil, posix(code))
+            default:
+                replyHandler(nil, posix(EACCES))
+            }
+        }
+    }
+
+    func write(contents: Data, to item: FSItem, at offset: off_t, replyHandler: @escaping (FSWriteFileResult?, (any Error)?) -> Void) {
+        replyHandler(nil, posix(EROFS))
+    }
+
+    private func handle(_ event: ModuleEvent) {
+        switch event {
+        case .grantsEnded(let fileIDs):
+            revoke(items.revokeTargets(fileIDs: fileIDs))
+        }
+    }
+
+    private func revokeAllFiles() {
+        revoke(items.fileItems())
+    }
+
+    /// `revoke` reclaims items that no process holds open. Reads on open descriptors end because the daemon
+    /// answers them with `EACCES` once the grant ended.
+    private func revoke(_ targets: [ShisaItem]) {
+        for item in targets {
+            if let error = setCacheState(for: item, cacheMode: .none, coherencyType: .noCache, action: .revoke) {
+                log.error("revoke of \(item.path, privacy: .public) failed: \(String(describing: error), privacy: .public)")
+            }
+        }
+    }
+}

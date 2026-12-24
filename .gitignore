@@ -1,0 +1,12 @@
+.build/
+.swiftpm/
+.vscode/
+*.xcodeproj/*
+DerivedData/
+.DS_Store
+/build/
+Apps/*/Info.plist
+Apps/*/*.entitlements
+__pycache__/
+
+/internal-only/

@@ -1,0 +1,260 @@
+import Foundation
+
+public enum FetchResult: Sendable, Equatable {
+    case found(Data)
+    case notFound
+    case failed(String)
+}
+
+/// Gets manifests from the release host: `manifests/build-<build>.json` and `manifests/<sha256>.json`.
+public protocol ManifestFetcher {
+    func manifest(forBuild build: String) -> FetchResult
+    func manifest(forHash hash: String) -> FetchResult
+}
+
+/// The build and the security epoch from an `Info.plist`.
+public struct InstalledBuild: Sendable, Equatable {
+    public let build: Int
+    public let epoch: Int
+
+    public init(build: Int, epoch: Int) {
+        self.build = build
+        self.epoch = epoch
+    }
+
+    public init(infoPlist url: URL) throws {
+        guard let data = try? Data(contentsOf: url),
+              let info = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any]
+        else { throw ManifestError.keys("cannot read \(url.path)") }
+        try self.init(info: info)
+    }
+
+    public init(info: [String: Any]) throws {
+        guard let build = (info["CFBundleVersion"] as? String).flatMap(Int.init) else {
+            throw ManifestError.field("CFBundleVersion of the installed app")
+        }
+        guard let epoch = (info["ShisaSecurityEpoch"] as? String).flatMap(Int.init) else {
+            throw ManifestError.field("ShisaSecurityEpoch of the installed app")
+        }
+        self.init(build: build, epoch: epoch)
+    }
+}
+
+/// The last manifest that this user's app accepted, and the manifest key in effect at it. Stored as
+/// `last-accepted-manifest.json`.
+public struct TrustedManifest: Sendable, Equatable, Codable {
+    public let hash: String
+    public let build: Int
+    public let keys: ManifestPublicKeys
+
+    public init(hash: String, build: Int, keys: ManifestPublicKeys) {
+        self.hash = hash
+        self.build = build
+        self.keys = keys
+    }
+}
+
+/// The values of a Sparkle appcast item that the gate compares with the manifest.
+public struct GateItem: Sendable, Hashable {
+    public let version: String
+    public let edSignature: String?
+    public let length: UInt64
+
+    public init(version: String, edSignature: String?, length: UInt64) {
+        self.version = version
+        self.edSignature = edSignature
+        self.length = length
+    }
+}
+
+public struct AcceptedUpdate: Sendable, Equatable {
+    public let manifest: ReleaseManifest
+    public let keys: ManifestPublicKeys
+}
+
+public struct SkippedItem: Sendable, Equatable {
+    public let item: GateItem
+    public let refusal: UpdateRefusal
+}
+
+/// The result of `UpdateGate.choose`. `skipped` lists the newer items whose epoch is too new for this Mac.
+public enum GateChoice: Sendable, Equatable {
+    case accepted(item: GateItem, AcceptedUpdate, skipped: [SkippedItem])
+    case refused(item: GateItem, UpdateRefusal, skipped: [SkippedItem])
+    case nothing(skipped: [SkippedItem])
+}
+
+/// The update gate of install spec 12.3, as pure functions over a fetcher.
+public enum UpdateGate {
+    public static let maxChainSteps = 64
+
+    public static func decide(
+        item: GateItem, installed: InstalledBuild, trusted: TrustedManifest?, recovery: ManifestPublicKeys,
+        fetcher: ManifestFetcher
+    ) -> Result<AcceptedUpdate, UpdateRefusal> {
+        do {
+            return .success(try check(item: item, installed: installed, trusted: trusted, recovery: recovery, fetcher: fetcher))
+        } catch {
+            return .failure(error)
+        }
+    }
+
+    static func check(
+        item: GateItem, installed: InstalledBuild, trusted: TrustedManifest?, recovery: ManifestPublicKeys,
+        fetcher: ManifestFetcher
+    ) throws(UpdateRefusal) -> AcceptedUpdate {
+        guard let trusted else { throw UpdateRefusal.notTrustedYet }
+        let manifest = try parse(fetch(fetcher.manifest(forBuild: item.version), build: item.version))
+        guard String(manifest.build) == item.version else {
+            throw UpdateRefusal.buildDiffersFromItem(manifest: manifest.build, item: item.version)
+        }
+        guard manifest.build > installed.build else {
+            throw UpdateRefusal.buildNotHigher(manifest: manifest.build, installed: installed.build)
+        }
+        guard manifest.epoch >= installed.epoch else {
+            throw UpdateRefusal.epochLower(manifest: manifest.epoch, installed: installed.epoch)
+        }
+        let tooNew = epochTooNew(manifest, installed: installed)
+        guard manifest.edSignature == item.edSignature else { throw UpdateRefusal.edSignatureDiffers }
+        guard UInt64(manifest.pkgSize) == item.length else {
+            throw UpdateRefusal.sizeDiffers(manifest: manifest.pkgSize, item: item.length)
+        }
+        let keys = try verifyChain(from: manifest, to: trusted, recovery: recovery, fetcher: fetcher)
+        if let tooNew { throw tooNew }
+        return AcceptedUpdate(manifest: manifest, keys: keys)
+    }
+
+    static func epochTooNew(_ manifest: ReleaseManifest, installed: InstalledBuild) -> UpdateRefusal? {
+        if manifest.epoch > installed.epoch + 1 {
+            return .epochSkipped(manifest: manifest.epoch, installed: installed.epoch)
+        }
+        if manifest.minEpoch > installed.epoch {
+            return .minEpochAboveInstalled(minEpoch: manifest.minEpoch, installed: installed.epoch)
+        }
+        return nil
+    }
+
+    /// The gate choice of 12.3: the items above the installed build, from the newest down. An item refused only
+    /// because its epoch is too new for this Mac is skipped; any other refusal stops the search, so a bad newest
+    /// release is never hidden by an older one. `decide` is called at most once per item, in that order.
+    public static func choose(
+        items: [GateItem], installed: InstalledBuild, decide: (GateItem) -> Result<AcceptedUpdate, UpdateRefusal>
+    ) -> GateChoice {
+        let candidates = items
+            .compactMap { item in Int(item.version).map { (item, $0) } }
+            .filter { $0.1 > installed.build }
+            .sorted { $0.1 > $1.1 }
+            .map(\.0)
+        var skipped: [SkippedItem] = []
+        for item in candidates {
+            switch decide(item) {
+            case .success(let accepted):
+                return .accepted(item: item, accepted, skipped: skipped)
+            case .failure(let refusal) where refusal.isEpochTooNew:
+                skipped.append(SkippedItem(item: item, refusal: refusal))
+            case .failure(let refusal):
+                return .refused(item: item, refusal, skipped: skipped)
+            }
+        }
+        return .nothing(skipped: skipped)
+    }
+
+    /// Follows `prev` from `manifest` back to the trusted hash, then checks each signature from the oldest to
+    /// `manifest`, with the key in effect at each step. Returns the key in effect at `manifest`.
+    public static func verifyChain(
+        from manifest: ReleaseManifest, to trusted: TrustedManifest, recovery: ManifestPublicKeys,
+        fetcher: ManifestFetcher
+    ) throws(UpdateRefusal) -> ManifestPublicKeys {
+        var links: [ReleaseManifest] = []
+        var link = manifest.prev
+        while link != trusted.hash {
+            guard let hash = link else { throw UpdateRefusal.chainEnds(steps: links.count, lastAccepted: trusted.hash) }
+            guard links.count < maxChainSteps else { throw UpdateRefusal.chainTooLong(limit: maxChainSteps) }
+            let data: Data
+            switch fetcher.manifest(forHash: hash) {
+            case .found(let found): data = found
+            case .notFound, .failed: throw UpdateRefusal.chainManifestMissing(hash: hash)
+            }
+            let older: ReleaseManifest
+            do {
+                older = try ReleaseManifest(data: data)
+            } catch {
+                throw UpdateRefusal.chainLinkInvalid(hash: hash, error)
+            }
+            guard older.hash == hash else { throw UpdateRefusal.chainHashMismatch(hash: hash) }
+            links.append(older)
+            link = older.prev
+        }
+        var keys = trusted.keys
+        for older in links.reversed() {
+            do {
+                keys = try older.signingKeys(after: keys, recovery: recovery)
+                try older.verifySignatures(keys)
+            } catch {
+                throw UpdateRefusal.chainLinkInvalid(hash: older.hash, error)
+            }
+        }
+        do {
+            keys = try manifest.signingKeys(after: keys, recovery: recovery)
+            try manifest.verifySignatures(keys)
+        } catch {
+            throw UpdateRefusal.manifest(error)
+        }
+        return keys
+    }
+
+    /// D7: the first trusted manifest of a build is the host's manifest for this build, signed by the build's own
+    /// key, with the same build and epoch. It is the anchor of the build's chain: it replaces a state for an older
+    /// build, also when that state is on another chain (`TrustStore.establish`).
+    public static func firstTrust(
+        own: InstalledBuild, keys: BuiltInKeys, fetcher: ManifestFetcher
+    ) -> Result<TrustedManifest, UpdateRefusal> {
+        do {
+            let manifest = try parse(fetch(fetcher.manifest(forBuild: String(own.build)), build: String(own.build)))
+            return .success(try ownManifest(manifest, own: own, keys: keys))
+        } catch {
+            return .failure(error)
+        }
+    }
+
+    /// The pending manifest at the first start of a new build: it becomes the last accepted manifest when it is
+    /// for this build and signed by this build's key.
+    public static func commitPending(_ data: Data, own: InstalledBuild, keys: BuiltInKeys) -> Result<TrustedManifest, UpdateRefusal> {
+        do {
+            return .success(try ownManifest(try parse(data), own: own, keys: keys))
+        } catch {
+            return .failure(error)
+        }
+    }
+
+    static func ownManifest(_ manifest: ReleaseManifest, own: InstalledBuild, keys: BuiltInKeys) throws(UpdateRefusal) -> TrustedManifest {
+        guard manifest.build == own.build else {
+            throw UpdateRefusal.notThisBuild(manifest: manifest.build, own: own.build)
+        }
+        guard manifest.epoch == own.epoch else {
+            throw UpdateRefusal.notThisEpoch(manifest: manifest.epoch, own: own.epoch)
+        }
+        do {
+            try manifest.verifyAnchored(own: keys.manifest)
+        } catch {
+            throw UpdateRefusal.manifest(error)
+        }
+        return TrustedManifest(hash: manifest.hash, build: manifest.build, keys: keys.manifest)
+    }
+
+    static func fetch(_ result: FetchResult, build: String) throws(UpdateRefusal) -> Data {
+        switch result {
+        case .found(let data): data
+        case .notFound: throw UpdateRefusal.manifestMissing(build: build)
+        case .failed(let reason): throw UpdateRefusal.manifestUnavailable(build: build, reason: reason)
+        }
+    }
+
+    static func parse(_ data: Data) throws(UpdateRefusal) -> ReleaseManifest {
+        do {
+            return try ReleaseManifest(data: data)
+        } catch {
+            throw UpdateRefusal.manifest(error)
+        }
+    }
+}

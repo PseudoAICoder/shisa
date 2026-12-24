@@ -1,0 +1,145 @@
+#!/bin/sh
+set -u
+PATH=/usr/bin:/bin:/usr/sbin:/sbin
+export PATH
+
+here=$(dirname "$0")
+. "$here/postinstall-lib.sh"
+shisa_pkg_layout "$here/pkg.conf" || { echo "postinstall: invalid package identity"; exit 1; }
+
+pkg=$1
+target=$3
+script_name=postinstall
+
+fail() {
+  trap '' HUP INT TERM
+  if ! recover_install; then
+    say "cannot finish recovery. Run the installer again"
+  elif [ -d "$app" ]; then
+    say "the verified version stays installed"
+  else
+    forget_receipt
+  fi
+  remove_incoming
+  fail_install_result "$*"
+  exit 1
+}
+
+prepare_log
+resume_install_result
+say "start: Shisa $flavor, pkg $pkg, target $target, USER=${USER:-}"
+if [ "$target" != / ]; then
+  fail_install_result "Shisa installs only on the startup volume, not on $target" "Run the installer again and select the startup volume"
+  exit 1
+fi
+find_user
+trap 'fail "the installer stopped after it received a signal"' HUP INT TERM
+
+previous=no
+[ ! -d "$app" ] || previous=yes
+prepare_incoming_app || fail "cannot prepare the staged app"
+
+if [ "$flavor" = release ]; then
+  signature=$(pkgutil --check-signature "$pkg" 2>&1)
+  signature_status=$?
+  echo "$signature" >>"$install_log"
+  if [ "$signature_status" -ne 0 ] || ! echo "$signature" | pkg_signature_ok; then
+    fail "the pkg is not signed with Developer ID Installer of team $team, or is not notarized"
+  fi
+  say "pkg signature ok: Developer ID Installer, team $team, notarized"
+else
+  say "pkg signature check skipped: a Debug pkg is not signed; the codesign check of the bundle decides"
+fi
+
+if ! codesign --verify --deep --strict -R "=$app_requirement" "$incoming_app" >>"$install_log" 2>&1; then
+  fail "the bundle does not meet the requirement: $app_requirement"
+fi
+say "codesign check ok: $app_requirement"
+shisa_app_matches_layout "$incoming_app" || fail "the bundle identity does not match the package"
+
+manifest=missing
+manifest_copy="${INSTALLER_TEMP:-}/pending-manifest.json"
+if [ "$previous" = yes ] && [ -n "$user" ] && [ -n "${INSTALLER_TEMP:-}" ] &&
+  [ -f "$manifest_copy" ] && [ ! -L "$manifest_copy" ]; then
+  manifest=found
+fi
+verify_tool="$incoming_app/Contents/Helpers/shisa-verify-release"
+tool=missing
+[ -x "$verify_tool" ] && tool=present
+decision=$(manifest_decision "$previous" "$manifest" "$tool")
+say "manifest: earlier install $previous, pending manifest $manifest, verify tool $tool: $decision"
+if [ "$decision" = verify ]; then
+  "$verify_tool" --manifest "$manifest_copy" --pkg "$pkg" --app "$incoming_app" >>"$install_log" 2>&1
+  verify_status=$?
+  case "$(verify_outcome "$verify_status" "$flavor")" in
+    ok)
+      say "release manifest ok"
+      decision=done
+      ;;
+    no-manifest)
+      say "the verify tool has no manifest keys in a Debug build (exit 78): counted as no manifest"
+      decision=$(manifest_decision "$previous" missing "$tool")
+      ;;
+    *)
+      fail "the release manifest does not match this pkg and bundle (verify exit $verify_status)"
+      ;;
+  esac
+fi
+case "$decision" in
+  done) ;;
+  continue)
+    say "no release manifest: a first install, so the pkg signature and the codesign check decide (D6)"
+    ;;
+  *)
+    fail "no release manifest for an install over an earlier Shisa (D6). Install updates through the app, or remove the earlier install first"
+    ;;
+esac
+
+if [ ! -d "$command_folder" ]; then
+  mkdir -p -m 755 "$command_folder"
+  chown root:wheel "$(dirname "$command_folder")" "$command_folder"
+  say "made $command_folder"
+fi
+if ! root_only "$(stat -f %u "$command_folder")" "$(stat -f %Lp "$command_folder")"; then
+  warn_install "$command_folder is not root-only ($(stat -f '%Su:%Sg %Sp' "$command_folder")); another program can replace the Shisa commands" "Ask an administrator to check the owner and permissions of $command_folder"
+fi
+mkdir -m 700 "$previous_folder" || fail "cannot prepare the swap"
+if [ "$previous" = no ]; then
+  touch "$previous_folder/first" || fail "cannot record the first install"
+fi
+link_commands "$incoming_app" || fail "cannot make the command links"
+if [ "$previous" = yes ]; then
+  touch "$previous_folder/quiet" || fail "cannot record the start of the swap"
+  warn_about_other_users
+  remove_legacy_hold
+  remove_hold
+  stop_app || fail "cannot stop the app of $user"
+  stop_agent || fail "cannot stop the daemon of $user"
+  hold_installed_copy
+fi
+commit_incoming_app || fail "cannot move the staged app into place"
+set_installed_app_date
+remove_incoming
+finish_bundle
+if [ -z "$user" ]; then
+  say "no user at the console: the setup opens when a user opens Shisa"
+  record_install_entry note "No user at the console. The setup opens when a user opens Shisa" ""
+elif [ "$previous" = no ]; then
+  open_setup
+else
+  if register_installed_app; then
+    say "installed module registered: $app/$module_suffix"
+  else
+    warn_install "the installed module is not registered" "Open Shisa to start the daemon. If Shisa FS is off, turn it on in System Settings > General > Login Items & Extensions > File System Extensions"
+  fi
+
+  register_agents
+  if [ -n "$hold_folder" ] && as_user test -d "$hold_folder"; then
+    say "the hold copy stays until the daemon sees no installer and a stable registration: $hold_folder"
+  fi
+  start_app
+fi
+rm -rf "$previous_folder"
+finish_install_result
+say "done"
+exit 0
