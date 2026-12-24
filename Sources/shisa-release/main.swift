@@ -9,7 +9,7 @@ struct ShisaReleaseTool: ParsableCommand {
         abstract: "Release manifest keys and manifests (install spec 12.2, 12.4, 12.5). Runs only on the release Mac.",
         subcommands: [
             CreateKeys.self, CreateRecoveryKey.self, ExportKeys.self, SignManifest.self, SignNextKeys.self,
-            Verify.self, Hash.self, WriteAppcast.self,
+            Verify.self, VerifyPaths.self, Hash.self, WriteAppcast.self,
         ])
 }
 
@@ -111,10 +111,22 @@ struct SignManifest: ParsableCommand {
     @Option(help: "Hash of the first parent, or none for the first manifest.") var prev: String
     @Option(help: "Hash of an additional parent for a merge. Repeat for each additional parent.") var mergeParent: [String] = []
     @Option(help: "A next_keys file from sign-next-keys.") var nextKeys: String?
+    @Option(help: "Channel of the signed app (production or staging).") var channel: String?
+    @Option(name: .customLong("feed-id"), help: "Exact appcast URL built into the signed app.") var feedID: String?
     @Option(help: "Release time, ISO 8601 (default: now).") var released: String?
     @Option(help: "Output file.") var out: String
 
     func validate() throws {
+        if let channel {
+            guard ReleaseChannel(rawValue: channel) != nil, let feedID,
+                  let url = URLComponents(string: feedID), ["https", "http"].contains(url.scheme),
+                  url.host != nil, url.user == nil, url.password == nil, url.query == nil, url.fragment == nil,
+                  feedID.hasSuffix("/appcast.xml") else {
+                throw ValidationError("give a valid channel and its exact --feed-id URL")
+            }
+        } else if feedID != nil {
+            throw ValidationError("--feed-id requires --channel")
+        }
         if !mergeParent.isEmpty, prev == "none" {
             throw ValidationError("a merge requires the hash of the first parent in --prev")
         }
@@ -130,7 +142,8 @@ struct SignManifest: ParsableCommand {
             version: version, build: build, epoch: epoch, minEpoch: minEpoch ?? epoch,
             pkgSHA256: try sha256Hex(fileAt: pkgURL), pkgSize: size, edSignature: edSignature,
             released: released ?? ISO8601DateFormatter().string(from: Date()),
-            parents: prev == "none" ? [] : [prev] + mergeParent, nextKeys: next)
+            parents: prev == "none" ? [] : [prev] + mergeParent, nextKeys: next,
+            channel: channel.flatMap(ReleaseChannel.init(rawValue:)), feedID: feedID)
         let signer = try KeyFolder.signer(in: fileURL(key), reason: "sign the Shisa release manifest for build \(build)")
         let manifest = try unsigned.signed(by: signer)
         try manifest.verifySignatures(next?.keys ?? signer.publicKeys)

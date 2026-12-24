@@ -87,7 +87,7 @@ if [ -n "$machine" ] && [ -z "$(machine_state "$machine")" ]; then
 fi
 
 build_flavor=debug
-unset SHISA_EPOCH SHISA_PREVIOUS_EPOCH
+unset SHISA_EPOCH SHISA_PREVIOUS_EPOCH SHISA_RELEASE_CHANNEL
 . "$helpers/signing-config.sh"
 . "$helpers/security-epoch.sh"
 load_security_epoch

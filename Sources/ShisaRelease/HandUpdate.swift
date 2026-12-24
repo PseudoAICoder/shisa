@@ -1,5 +1,6 @@
 import CryptoKit
 import Foundation
+import Security
 
 /// Why an update by hand (`shisa upgrade`, install spec 12.5) was refused. The text is shown to the user.
 public enum HandUpdateRefusal: Error, Equatable, Sendable, CustomStringConvertible {
@@ -67,6 +68,16 @@ public struct InstalledApp: Sendable {
         return keys
     }
 
+    public func verifySignature(requirement: String) throws(HandUpdateRefusal) {
+        var code: SecStaticCode?
+        var expected: SecRequirement?
+        guard SecStaticCodeCreateWithPath(url as CFURL, [], &code) == errSecSuccess, let code,
+              SecRequirementCreateWithString(requirement as CFString, [], &expected) == errSecSuccess, let expected,
+              SecStaticCodeCheckValidity(code, SecCSFlags(rawValue: kSecCSStrictValidate), expected) == errSecSuccess else {
+            throw .app("the code signature does not match Shisa's signing identity")
+        }
+    }
+
     /// `SUPublicEDKey`, the key that Sparkle checks each pkg with.
     public func sparkleKey() throws(HandUpdateRefusal) -> Curve25519.Signing.PublicKey {
         guard let text = info?["SUPublicEDKey"] as? String, !text.isEmpty else { throw .sparkleKey("SUPublicEDKey is not set") }
@@ -83,9 +94,9 @@ public struct InstalledApp: Sendable {
 public struct HandUpdate: Sendable {
     public let app: InstalledApp
     public let store: TrustStore
-    public let fetcher: FileManifestFetcher
+    public let fetcher: FileManifestFetcher?
 
-    public init(app: InstalledApp, store: TrustStore, fetcher: FileManifestFetcher) {
+    public init(app: InstalledApp, store: TrustStore, fetcher: FileManifestFetcher? = nil) {
         self.app = app
         self.store = store
         self.fetcher = fetcher
@@ -100,6 +111,7 @@ public struct HandUpdate: Sendable {
         public let installed: InstalledBuild
         public let manifest: ReleaseManifest
         public let trust: Trust
+        public let installation: TrustStore.Installation?
     }
 
     /// The app's start sequence with the manifest folder as the host: commit a pending manifest of the installed
@@ -113,26 +125,44 @@ public struct HandUpdate: Sendable {
     }
 
     func trust(own: InstalledBuild, keys: BuiltInKeys) throws(HandUpdateRefusal) -> Trust {
-        try checkFolder()
-        let result = store.establish(own: own, keys: keys, fetcher: fetcher)
+        let host: any ManifestFetcher
+        if let fetcher {
+            try checkFolder(fetcher)
+            host = fetcher
+        } else {
+            throw .folder("supply a local manifest folder")
+        }
+        let result = store.establish(own: own, keys: keys, fetcher: host)
         guard let trusted = result.trusted else { throw .trust(result.refusal ?? .notTrustedYet) }
         return Trust(trusted: trusted, events: result.events)
     }
 
     /// Checks `pkg` as the gate checks an appcast item, then writes `pending-manifest.json` for `postinstall`.
-    public func prepare(pkg: URL) -> Result<Prepared, HandUpdateRefusal> {
+    public func prepare(pkg: URL, channel: ReleaseChannel? = nil) -> Result<Prepared, HandUpdateRefusal> {
         do {
-            return .success(try check(pkg: pkg))
+            return .success(try check(pkg: pkg, channel: channel))
         } catch {
             return .failure(error)
         }
     }
 
-    func check(pkg: URL) throws(HandUpdateRefusal) -> Prepared {
+    func check(pkg: URL, channel: ReleaseChannel?) throws(HandUpdateRefusal) -> Prepared {
+        guard let fetcher else { throw .folder("supply a local manifest folder") }
         let installed = try app.build()
         let keys = try app.keys()
         let sparkleKey = try app.sparkleKey()
         let trust = try trust(own: installed, keys: keys)
+        let selection: TrustStore.Selection?
+        let destination: ReleaseFeed?
+        do {
+            if channel != nil, installed.feeds == nil { throw UpdateRefusal.notTrustedYet }
+            selection = try installed.feeds.map { _ in try store.selection(own: installed) }
+            destination = try selection?.requesting(channel, own: installed).destination
+        } catch let refusal as UpdateRefusal {
+            throw .gate(refusal)
+        } catch {
+            throw .storeFailed("\(error)")
+        }
         let contents: Data
         do {
             contents = try Data(contentsOf: pkg, options: .mappedIfSafe)
@@ -140,25 +170,34 @@ public struct HandUpdate: Sendable {
             throw .pkg("cannot read \(pkg.path(percentEncoded: false))")
         }
         let digest = sha256Hex(contents)
-        let named = try manifest(naming: digest)
+        let named = try manifest(naming: digest, fetcher: fetcher)
         guard let signature = Data(base64Encoded: named.edSignature),
               sparkleKey.isValidSignature(signature, for: contents)
         else { throw .edSignatureInvalid(build: named.build) }
         let item = GateItem(version: String(named.build), edSignature: named.edSignature, length: UInt64(contents.count))
         let decision = UpdateGate.decide(
-            item: item, installed: installed, trusted: trust.trusted, recovery: keys.recovery, fetcher: fetcher)
+            item: item, installed: installed, trusted: selection?.trusted ?? trust.trusted, recovery: keys.recovery, fetcher: fetcher,
+            destination: destination)
         let accepted: AcceptedUpdate
         switch decision {
         case .success(let value): accepted = value
         case .failure(let refusal): throw .gate(refusal)
         }
         guard accepted.manifest.pkgSHA256 == digest else { throw .pkgChanged }
+        let installation: TrustStore.Installation?
         do {
-            try store.savePending(accepted.manifest)
+            if let selection {
+                installation = try store.reserve(accepted, selection: selection, own: installed, channel: channel)
+            } else {
+                try store.savePending(accepted.manifest)
+                installation = nil
+            }
+        } catch let refusal as UpdateRefusal {
+            throw .gate(refusal)
         } catch {
             throw .storeFailed("\(error)")
         }
-        return Prepared(installed: installed, manifest: accepted.manifest, trust: trust)
+        return Prepared(installed: installed, manifest: accepted.manifest, trust: trust, installation: installation)
     }
 
     /// After `installer` ran: the app must be the build of `manifest`; its pending manifest becomes the last
@@ -177,7 +216,7 @@ public struct HandUpdate: Sendable {
         return try trust(own: own, keys: try app.keys())
     }
 
-    func manifest(naming digest: String) throws(HandUpdateRefusal) -> ReleaseManifest {
+    func manifest(naming digest: String, fetcher: FileManifestFetcher) throws(HandUpdateRefusal) -> ReleaseManifest {
         let builds: [Int]
         do {
             builds = try fetcher.builds()
@@ -194,7 +233,7 @@ public struct HandUpdate: Sendable {
         throw .noManifestForPkg(sha256: digest)
     }
 
-    func checkFolder() throws(HandUpdateRefusal) {
+    func checkFolder(_ fetcher: FileManifestFetcher) throws(HandUpdateRefusal) {
         var directory: ObjCBool = false
         guard FileManager.default.fileExists(atPath: fetcher.folder.path(percentEncoded: false), isDirectory: &directory),
               directory.boolValue

@@ -57,6 +57,10 @@ The daemon profile must allow its keychain access group, which for Debug is `AB1
 
 Contributor builds use `DerivedData/contributor/<bundle-id>/` and package output goes in `build/pkg/<bundle-id>/`. The system support and log folders use `Shisa (<effective-bundle-id>)` as their name. The vault, launcher, and command links also use the effective bundle ID. For example, the Debug command is `shisa-com.example.shisa.debug`. Leave the `[official_updates]` section in your copy. Contributor builds ignore these settings and disable update checks. To replace a contributor build in a VM, uninstall it first and then use the new package for a fresh install. Release installation still requires notarization.
 
+## Official update channels
+
+An official build has the production and staging appcast URLs in its signed property list. The production URL comes from the selected configuration. The staging URL adds `staging/` before `appcast.xml`. The default channel is production. To build for staging, set `SHISA_RELEASE_CHANNEL=staging` for both the build and package commands. Use the same numeric version and build number format for both channels. The installed app accepts only the two URLs in its signed configuration.
+
 ## Build outputs
 
 XcodeGen writes one signed project for Debug and Release and a separate compile-only project. It writes both projects and their generated property lists and entitlements under `build/projects/`. Contributor projects go in `build/projects/contributor/<bundle-id>/`. Before Xcode builds, the tools check the generated project settings, Info.plists, and entitlements against the selected configuration. The build copies `tools/build/helpers/Xcode.Package.resolved` into each project so Xcode uses the pinned Swift packages, including Sparkle. Xcode builds the app in `DerivedData/`. The build generates the manual page, CLI reference, and command JSON from the built command. It copies the authored HTML Help from `docs/user-guide.html` into the app.

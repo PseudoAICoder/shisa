@@ -1,6 +1,7 @@
 import Foundation
 import Observation
 import ShisaClient
+import ShisaRelease
 
 /// The state of the updates for the Overview part, and the rule when an update must wait (Mac app spec 5.13).
 @MainActor
@@ -14,12 +15,19 @@ public final class UpdateModel {
     public private(set) var offReason: String?
     /// Why an update waits now.
     public private(set) var waitsFor: [String] = []
+    public private(set) var channels: TrustStore.SwitchStatus?
+    public private(set) var channelError: String?
+    public private(set) var checkingChannel = false
+    @ObservationIgnored public var switchTo: (ReleaseChannel) -> Void = { _ in }
+    @ObservationIgnored public var cancelSwitch: () -> Void = {}
+    @ObservationIgnored public var retrySwitch: () -> Void = {}
 
     @ObservationIgnored private let preferences: AppPreferences
     @ObservationIgnored private let readLastCheck: () -> Date?
     @ObservationIgnored private let readHoldReasons: @Sendable () -> [String]
     @ObservationIgnored private let holdsKey: () -> Bool
     @ObservationIgnored private let wait: @Sendable (Duration) async -> Void
+    @ObservationIgnored private var holdCheck: UUID?
 
     public init(preferences: AppPreferences, holdsKey: @escaping () -> Bool = { false },
                 readLastCheck: @escaping () -> Date? = { AutomaticUpdates.lastCheck() },
@@ -42,9 +50,16 @@ public final class UpdateModel {
         offReason = reason
     }
 
+    public func showChannels(_ status: TrustStore.SwitchStatus?, error: String? = nil, checking: Bool = false) {
+        channels = status
+        channelError = error
+        checkingChannel = checking
+    }
+
     /// Keeps the result of a check, also for the next start of the app.
     public func finishedCheck(_ text: String) {
         result = text
+        waitsFor = []
         preferences.lastUpdateResult = text
         refresh()
     }
@@ -58,9 +73,19 @@ public final class UpdateModel {
 
     /// Returns when nothing stands against an update. It asks the daemon each time, because a reason can come at any time.
     public func waitUntilFree() async {
-        while true {
+        let check = UUID()
+        holdCheck = check
+        defer {
+            if holdCheck == check {
+                holdCheck = nil
+                waitsFor = []
+            }
+        }
+        while !Task.isCancelled, holdCheck == check {
             let read = readHoldReasons
-            waitsFor = await OffMain.value { read() } + keyReasons
+            let reasons = await OffMain.value { read() }
+            guard !Task.isCancelled, holdCheck == check else { return }
+            waitsFor = reasons + keyReasons
             guard !waitsFor.isEmpty else { return }
             await wait(Self.holdPause)
         }

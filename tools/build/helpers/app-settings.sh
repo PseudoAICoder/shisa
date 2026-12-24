@@ -16,6 +16,23 @@ select_project_settings() {
         release_feed_key=
         release_manifest_keys=$debug_manifest_keys
     fi
+    release_channel=${SHISA_RELEASE_CHANNEL:-production}
+    debug_production_url=$debug_feed_url
+    release_production_url=$release_feed_url
+    debug_staging_url=${debug_feed_url:+${debug_feed_url%/appcast.xml}/staging/appcast.xml}
+    release_staging_url=${release_feed_url:+${release_feed_url%/appcast.xml}/staging/appcast.xml}
+    case "$release_channel" in
+        production) ;;
+        staging)
+            debug_feed_url=$debug_staging_url
+            release_feed_url=$release_staging_url
+            ;;
+        *)
+            printf 'SHISA_RELEASE_CHANNEL must be production or staging.\n' >&2
+            return 64
+            ;;
+    esac
+    if [ -z "$release_production_url" ]; then release_channel=; fi
 }
 
 check_signed_app() (
@@ -26,17 +43,22 @@ check_signed_app() (
         debug)
             fs_name=$debug_fs_name
             feed_url=$debug_feed_url
+            production_url=$debug_production_url
+            staging_url=$debug_staging_url
             feed_key=$debug_feed_key
             manifest_keys=$debug_manifest_keys
             ;;
         release)
             fs_name=$release_fs_name
             feed_url=$release_feed_url
+            production_url=$release_production_url
+            staging_url=$release_staging_url
             feed_key=$release_feed_key
             manifest_keys=$release_manifest_keys
             ;;
     esac
     python3 "$helpers/check-app.py" "$checked_app" "$build_flavor" "$signing_team" "$signing_bundle_id" \
         "$epoch" "$previous_epoch" --feed-url "$feed_url" --feed-key "$feed_key" --fs-name "$fs_name" \
+        --channel "$release_channel" --production-url "$production_url" --staging-url "$staging_url" \
         --manifest-keys "$manifest_keys" "$@"
 )

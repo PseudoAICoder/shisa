@@ -111,7 +111,9 @@ dl.gl dd{margin:0;color:var(--ink)}
 <dt>About</dt><dd>See the installed version and signer, open this guide, or uninstall Shisa.</dd>
 </dl>
 <p>When you quit the app, your files stay protected. To hide the menu bar icon, use Shisa’s settings. Turning Shisa off in <span class="g" data-g="loginitems">Login Items</span> also stops its background service and makes protected files unavailable.</p>
-<p>To update, select <b>Check for Updates…</b> in <b>Overview</b>. To remove Shisa, select <b>Uninstall Shisa…</b> in <b>About</b>. Uninstalling restores protected files to ordinary files and keeps the vault folder.</p>
+<p>To update, select <b>Check for Updates…</b> in <b>Overview</b>.</p>
+<p>To change the <span class="g" data-g="channel">update channel</span>, open <b>Settings</b>, select <b class="g" data-g="production">Production</b> or <b class="g" data-g="staging">Staging</b>, and confirm. Both channels use installers from <span class="g" data-g="releases">GitHub Releases</span>. While Shisa waits for a newer version from the requested channel, it pauses updates from the installed channel. Select <b>Cancel Switch</b> to resume them.</p>
+<p>To remove Shisa, select <b>Uninstall Shisa…</b> in <b>About</b>. Uninstalling restores protected files to ordinary files and keeps the vault folder.</p>
 </div></section>
 
 <section class="band" id="config"><div class="wrap">
@@ -168,6 +170,10 @@ const G={
 touchid:["Touch ID","The Mac’s fingerprint approval feature. Shisa uses macOS authorization to ask before it makes a protected file readable."],
 symlink:["Symbolic link","A small file that points to another path. Shisa puts one at the original path so programs can find the protected file."],
 fskit:["FSKit","Apple’s framework for file systems. Shisa uses it to present protected files at their usual paths.","https://developer.apple.com/documentation/fskit"],
+channel:["Update channel","A channel selects which Shisa updates this Mac can install. You can choose one channel at a time."],
+production:["Production","This channel has the releases for all users. It is the usual choice for a Mac that you use for daily work."],
+staging:["Staging","This channel has releases for testers. If you switch back to Production, Shisa waits for a newer production release."],
+releases:["GitHub Releases","The public download page for Shisa installers. It lists production and staging versions.","https://github.com/PseudoAICoder/shisa/releases"],
 loginitems:["Login Items","The part of macOS System Settings that controls which apps and background services start when you log in. Shisa uses this setting to start its background service."],
 fse:["File System Extensions","The part of System Settings that controls which file system extensions can run. Turn on Shisa FS here to make protected files available."],
 recovery:["Recovery key","A secret that can decrypt a copy of your vault without the original Mac. Save it separately from the vault backup."],

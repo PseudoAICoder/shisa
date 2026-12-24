@@ -18,6 +18,9 @@ generate_project() (
     SHISA_GEN_RELEASE_APPLICATION_KEYCHAIN="$release_application_keychain" \
     SHISA_GEN_DEBUG_DISPLAY_NAME="$debug_display_name" SHISA_GEN_RELEASE_DISPLAY_NAME="$release_display_name" \
     SHISA_GEN_DEBUG_FS_NAME="$debug_fs_name" SHISA_GEN_RELEASE_FS_NAME="$release_fs_name" \
+    SHISA_GEN_CHANNEL="$release_channel" \
+    SHISA_GEN_DEBUG_PRODUCTION_URL="$debug_production_url" SHISA_GEN_RELEASE_PRODUCTION_URL="$release_production_url" \
+    SHISA_GEN_DEBUG_STAGING_URL="$debug_staging_url" SHISA_GEN_RELEASE_STAGING_URL="$release_staging_url" \
     SHISA_GEN_DEBUG_FEED_URL="$debug_feed_url" SHISA_GEN_RELEASE_FEED_URL="$release_feed_url" \
     SHISA_GEN_DEBUG_FEED_KEY="$debug_feed_key" SHISA_GEN_RELEASE_FEED_KEY="$release_feed_key" \
     SHISA_GEN_DEBUG_MANIFEST_KEYS="$debug_manifest_keys" SHISA_GEN_RELEASE_MANIFEST_KEYS="$release_manifest_keys"

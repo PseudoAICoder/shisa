@@ -27,7 +27,7 @@ let package = Package(
         .target(name: "ShisaApple", dependencies: ["ShisaCore"]),
         .target(name: "ShisaXPC", dependencies: ["ShisaCore", "ShisaFSProtocol"]),
         .target(name: "ShisaClient", dependencies: ["ShisaFSProtocol", "ShisaCore", "ShisaXPC"]),
-        .target(name: "ShisaAppKit", dependencies: ["ShisaClient", "ShisaCore"]),
+        .target(name: "ShisaAppKit", dependencies: ["ShisaClient", "ShisaCore", "ShisaRelease"]),
         .executableTarget(
             name: "shisa",
             dependencies: [

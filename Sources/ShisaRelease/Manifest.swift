@@ -18,6 +18,9 @@ public struct ReleaseManifest: Sendable, Equatable {
     public let released: String
     public let parents: [String]
     public let nextKeys: NextKeys?
+    public let channel: ReleaseChannel?
+    public let feedID: String?
+    public var isLegacy: Bool { signatureContext != Self.context }
     private let signatureContext: Data
 
     public init(data: Data) throws(ManifestError) {
@@ -64,6 +67,14 @@ public struct ReleaseManifest: Sendable, Equatable {
             }
             parents = hashes
         }
+        if type == Self.type, fields["channel"] != nil || fields["feed_id"] != nil {
+            guard let value = try ReleaseChannel(rawValue: string("channel")) else { throw ManifestError.field("channel") }
+            channel = value
+            feedID = try ReleaseFeed(channel: value, identity: string("feed_id"), allowHTTP: true).identity
+        } else {
+            channel = nil
+            feedID = nil
+        }
         switch fields["next_keys"] {
         case .null: nextKeys = nil
         case .some(let value) where parents.count < 2: nextKeys = try NextKeys(json: value)
@@ -84,10 +95,13 @@ public struct ReleaseManifest: Sendable, Equatable {
         public var released: String
         public var parents: [String]
         public var nextKeys: NextKeys?
+        public var channel: ReleaseChannel?
+        public var feedID: String?
 
         public init(
             version: String, build: Int, epoch: Int, minEpoch: Int, pkgSHA256: String, pkgSize: Int,
-            edSignature: String, released: String, parents: [String], nextKeys: NextKeys? = nil
+            edSignature: String, released: String, parents: [String], nextKeys: NextKeys? = nil,
+            channel: ReleaseChannel? = nil, feedID: String? = nil
         ) {
             self.version = version
             self.build = build
@@ -99,10 +113,12 @@ public struct ReleaseManifest: Sendable, Equatable {
             self.released = released
             self.parents = parents
             self.nextKeys = nextKeys
+            self.channel = channel
+            self.feedID = feedID
         }
 
         public var fields: [String: JSONValue] {
-            [
+            var fields: [String: JSONValue] = [
                 "t": .string(ReleaseManifest.type),
                 "version": .string(version),
                 "build": .integer(build),
@@ -115,6 +131,9 @@ public struct ReleaseManifest: Sendable, Equatable {
                 "parents": .array(parents.map(JSONValue.string)),
                 "next_keys": nextKeys?.json ?? .null,
             ]
+            fields["channel"] = channel.map { .string($0.rawValue) }
+            fields["feed_id"] = feedID.map(JSONValue.string)
+            return fields
         }
 
         public func signed(by signer: HybridSigner) throws -> ReleaseManifest {

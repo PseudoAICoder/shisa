@@ -11,6 +11,8 @@ public enum PackageCheckFailure: Error, Equatable, Sendable, CustomStringConvert
     case pkgSize(manifest: Int, pkg: UInt64)
     case build(manifest: Int, installed: Int)
     case epoch(manifest: Int, installed: Int)
+    case channel
+    case authorization(String)
 
     public var exitCode: Int32 {
         switch self {
@@ -21,6 +23,7 @@ public enum PackageCheckFailure: Error, Equatable, Sendable, CustomStringConvert
         case .pkgDigest, .pkgSize: 11
         case .build: 12
         case .epoch: 13
+        case .channel, .authorization: 14
         }
     }
 
@@ -34,13 +37,16 @@ public enum PackageCheckFailure: Error, Equatable, Sendable, CustomStringConvert
         case .pkgSize(let manifest, let pkg): "pkg size \(pkg) differs from manifest pkg_size \(manifest)"
         case .build(let manifest, let installed): "manifest build \(manifest) differs from installed CFBundleVersion \(installed)"
         case .epoch(let manifest, let installed): "manifest epoch \(manifest) differs from installed ShisaSecurityEpoch \(installed)"
+        case .channel: "the signed release manifest does not match the app's update channel and feed"
+        case .authorization(let reason): "the installed version did not authorize this update: \(reason)"
         }
     }
 }
 
 public enum PackageCheck {
     public static let usage = """
-        usage: shisa-verify-release --manifest <path> --pkg <path> --app <installed app>
+        usage: shisa-verify-release --manifest <path> --pkg <path> --app <incoming app>
+               shisa-verify-release --authorize-update <hash> --previous-app <app> --trust-store <folder> --installer-pid <pid>
 
         Checks a release manifest (install spec 10.3 step 5, 12.2): both signatures with the manifest key built
         into <app>, sha256 and size of <pkg> equal pkg_sha256 and pkg_size, and build and epoch equal
@@ -52,6 +58,7 @@ public enum PackageCheck {
           11  sha256 or size of the pkg differs from the manifest
           12  build differs from CFBundleVersion of the app
           13  epoch differs from ShisaSecurityEpoch of the app
+          14  channel or feed differs from the app, or the update is no longer authorized
           64  usage error
           65  the manifest is not a valid manifest
           66  a file cannot be read
@@ -96,6 +103,24 @@ public enum PackageCheck {
         guard digest == manifest.pkgSHA256 else { throw .pkgDigest(manifest: manifest.pkgSHA256, pkg: digest) }
         guard manifest.build == installed.build else { throw .build(manifest: manifest.build, installed: installed.build) }
         guard manifest.epoch == installed.epoch else { throw .epoch(manifest: manifest.epoch, installed: installed.epoch) }
+        if let feeds = installed.feeds {
+            guard (feeds.allowsLegacyManifest && manifest.isLegacy) ||
+                (manifest.channel == feeds.installedChannel && manifest.feedID == feeds.installed.identity) else { throw .channel }
+        } else if manifest.channel != nil {
+            throw .channel
+        }
         return manifest
+    }
+
+    public static func verifyAuthorization(
+        hash: String, previousApp: URL, trustStore: TrustStore, installerPID: Int32? = nil
+    ) throws(PackageCheckFailure) {
+        guard isSHA256Hex(hash) else { throw .authorization("invalid manifest hash") }
+        do {
+            let previous = try InstalledApp(url: previousApp).build()
+            try trustStore.verifyInstaller(hash, previous: previous, installerPID: installerPID)
+        } catch {
+            throw .authorization("\(error)")
+        }
     }
 }

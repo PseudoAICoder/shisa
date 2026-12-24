@@ -1,5 +1,6 @@
 import AppKit
 import SwiftUI
+import ShisaRelease
 
 struct SettingsView: View {
     let core: AppCore
@@ -8,6 +9,9 @@ struct SettingsView: View {
         Form {
             Section("Menu bar") { MenuBarIconChoice(model: core.model) }
             Section("Notifications") { NotificationChoice(core: core) }
+            if let status = core.updates.channels {
+                Section("Update channel") { UpdateChannelChoice(model: core.updates, status: status) }
+            }
             Section("Shisa app") {
                 LabeledContent {
                     Button("Quit Shisa") { core.platform.quit() }
@@ -18,6 +22,52 @@ struct SettingsView: View {
             }
         }
         .formStyle(.grouped)
+    }
+}
+
+struct UpdateChannelChoice: View {
+    let model: UpdateModel
+    let status: TrustStore.SwitchStatus
+    @State private var destination: ReleaseChannel?
+
+    var body: some View {
+        LabeledContent("Installed channel", value: status.installed.channel.name)
+        if let request = status.request {
+            LabeledContent("Requested channel", value: request.destination.channel.name)
+            VStack(alignment: .leading, spacing: 8) {
+                Text(reason(request))
+                Text("\(status.installed.channel.name) updates are paused.")
+                HStack {
+                    Button("Retry", action: model.retrySwitch).disabled(model.checkingChannel || status.updateInProgress)
+                    Button("Cancel Switch", action: model.cancelSwitch).disabled(status.updateInProgress)
+                }
+            }
+        } else {
+            HStack {
+                ForEach(ReleaseChannel.allCases, id: \.self) { channel in
+                    Button(channel.name) { destination = channel }
+                        .disabled(channel == status.installed.channel || status.updateInProgress)
+                }
+            }
+        }
+        if let error = model.channelError {
+            Text(error).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        }
+        Color.clear.frame(height: 0)
+            .confirmationDialog("Change the update channel?", isPresented: Binding(
+                get: { destination != nil }, set: { if !$0 { destination = nil } }
+            ), titleVisibility: .visible, presenting: destination) { channel in
+                Button("Switch to \(channel.name)") { model.switchTo(channel) }
+                Button("Cancel", role: .cancel) {}
+            } message: { channel in
+                Text("\(status.installed.channel.name) updates will pause. Shisa will check for a newer \(channel.rawValue) build.")
+            }
+    }
+
+    private func reason(_ request: TrustStore.SwitchRequest) -> String {
+        if status.updateInProgress { return "A \(request.destination.channel.rawValue) update is in progress." }
+        if model.checkingChannel { return "Checking for a newer \(request.destination.channel.rawValue) build." }
+        return status.reason ?? "Waiting for a newer \(request.destination.channel.rawValue) build."
     }
 }
 

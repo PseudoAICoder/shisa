@@ -249,6 +249,16 @@ def validate(args):
     info = read_plist(app_info.read_bytes(), app_info)
     for key in ('SURequireSignedFeed', 'SUVerifyUpdateBeforeExtraction', 'SUEnableAutomaticChecks'):
         check(f'{app_info} {key}', info.get(key), True)
+    check(f'{app_info} ShisaReleaseChannel', info.get('ShisaReleaseChannel', ''), args.channel)
+    for key, expected in [('ShisaProductionFeedURL', args.production_url), ('ShisaStagingFeedURL', args.staging_url)]:
+        check(f'{app_info} {key}', info.get(key, ''), expected)
+        if expected:
+            url = urlsplit(expected)
+            if (url.scheme not in ('https', 'http') or (args.flavor == 'release' and url.scheme != 'https')
+                    or not url.hostname or url.username is not None or url.query or url.fragment
+                    or not expected.endswith('/appcast.xml')):
+                raise ValueError(f'{app_info}: invalid {key}')
+    check('Selected feed', args.feed_url, args.production_url if args.channel == 'production' else args.staging_url)
     check(f'{app_info} SUFeedURL', info.get('SUFeedURL', ''), args.feed_url)
     check(f'{app_info} SUPublicEDKey', info.get('SUPublicEDKey', ''), args.feed_key)
     if args.feed_url and args.flavor == 'release':
@@ -289,6 +299,9 @@ if __name__ == '__main__':
     parser.add_argument('--identity')
     parser.add_argument('epoch')
     parser.add_argument('previous_epoch')
+    parser.add_argument('--channel', choices=('', 'production', 'staging'), required=True)
+    parser.add_argument('--production-url', required=True)
+    parser.add_argument('--staging-url', required=True)
     parser.add_argument('--feed-url', required=True)
     parser.add_argument('--feed-key', required=True)
     parser.add_argument('--fs-name', required=True)

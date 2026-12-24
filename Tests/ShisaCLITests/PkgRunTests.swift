@@ -559,6 +559,33 @@ final class PkgMac {
         #expect(mac.version == "earlier" && !mac.exists(PkgMac.incoming))
     }
 
+    @Test func aCanceledChannelSwitchCannotReplaceTheInstalledApp() throws {
+        let mac = try PkgMac()
+        try #require(mac.install(.earlier).status == 0)
+        let args = ["x.pkg", "/", "/"]
+        try #require(mac.run("scripts/pkg/preinstall", args).status == 0)
+        try mac.putPayload(.new)
+        let verifier = #"""
+            #!/bin/sh
+            if [ "$1" = --manifest ]; then
+                echo "shisa-verify-release: OK build 101 epoch 1 manifest abc"
+                exit 0
+            fi
+            printf '%s\n' "$@" > "$T/authorization"
+            exit 14
+            """#
+        try mac.write(PkgMac.incoming + "/Contents/Helpers/shisa-verify-release", verifier, executable: true)
+        let before = mac.calls
+        #expect(try mac.run("scripts/pkg/postinstall", args).status == 1)
+        let expected = ["--authorize-update", "abc", "--previous-app", mac.path(PkgMac.installed), "--trust-store",
+                        mac.path("home/Library/Application Support/tech.samma.apps.shisa.debug"), "--installer-pid"]
+        let actual = try #require(mac.text("authorization")).split(separator: "\n").map(String.init)
+        #expect(Array(actual.dropLast()) == expected)
+        #expect((actual.last.flatMap(Int.init) ?? 0) > 1)
+        #expect(mac.calls == before)
+        #expect(mac.version == "earlier" && !mac.exists(PkgMac.incoming))
+    }
+
     @Test func anUpdateWithoutAConsoleUserFailsBeforeStaging() throws {
         let mac = try PkgMac()
         #expect(try mac.install(.earlier).status == 0)

@@ -69,10 +69,15 @@ tool=missing
 decision=$(manifest_decision "$previous" "$manifest" "$tool")
 say "manifest: earlier install $previous, pending manifest $manifest, verify tool $tool: $decision"
 if [ "$decision" = verify ]; then
-  "$verify_tool" --manifest "$manifest_copy" --pkg "$pkg" --app "$incoming_app" >>"$install_log" 2>&1
+  verified=$("$verify_tool" --manifest "$manifest_copy" --pkg "$pkg" --app "$incoming_app" 2>>"$install_log")
   verify_status=$?
+  printf '%s\n' "$verified" >>"$install_log"
   case "$(verify_outcome "$verify_status" "$flavor")" in
     ok)
+      hash=${verified##* manifest }
+      sudo -u "$user" "$verify_tool" --authorize-update "$hash" --previous-app "$app" \
+        --trust-store "$home/Library/Application Support/$app_id" --installer-pid "$$" >>"$install_log" 2>&1 ||
+        fail "the installed version did not authorize this update"
       say "release manifest ok"
       decision=done
       ;;

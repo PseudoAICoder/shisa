@@ -1,0 +1,67 @@
+name: Deploy signed release feeds
+run-name: Deploy feeds ${{ inputs.production }} and ${{ inputs.staging }}
+on:
+  workflow_dispatch:
+    inputs:
+      production:
+        required: true
+        type: string
+      staging:
+        required: true
+        type: string
+concurrency:
+  group: shisa-pages
+  cancel-in-progress: false
+permissions:
+  contents: read
+jobs:
+  assemble:
+    if: github.repository == 'PseudoAICoder/shisa' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Assemble the site from the reserved branch tips
+        env:
+          PRODUCTION: ${{ inputs.production }}
+          STAGING: ${{ inputs.staging }}
+        run: |
+          set -euo pipefail
+          mkdir _site
+          if [[ -d site ]]; then cp -R site/. _site/; fi
+          test -z "$(find _site -type l -print -quit)"
+          for channel in production staging; do
+            expected=$PRODUCTION
+            if [[ $channel == staging ]]; then expected=$STAGING; fi
+            [[ $expected =~ ^[a-f0-9]{40}$ ]] || exit 1
+            git fetch --no-tags --depth=1 origin "refs/heads/appcast/$channel"
+            [[ $(git rev-parse FETCH_HEAD) == "$expected" ]] || exit 1
+            dest=_site
+            if [[ $channel == staging ]]; then dest=_site/staging; fi
+            [[ ! -e "$dest/appcast.xml" && ! -e "$dest/manifests" ]] || exit 1
+            if git cat-file -e "$expected:appcast.xml" 2>/dev/null; then
+              mkdir -p "$dest/manifests"
+              git archive "$expected" appcast.xml manifests | tar -xf - -C "$dest"
+              test -z "$(find "$dest/manifests" ! -type d ! -name '*.json' -print -quit)"
+            else
+              [[ $(git ls-tree --name-only "$expected") == README.md ]] || exit 1
+            fi
+          done
+          test -z "$(find _site -type l -print -quit)"
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: _site
+  deploy:
+    needs: assemble
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4

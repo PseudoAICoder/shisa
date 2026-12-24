@@ -16,10 +16,12 @@ public protocol ManifestFetcher {
 public struct InstalledBuild: Sendable, Equatable {
     public let build: Int
     public let epoch: Int
+    public let feeds: ReleaseFeeds?
 
     public init(build: Int, epoch: Int) {
         self.build = build
         self.epoch = epoch
+        feeds = nil
     }
 
     public init(infoPlist url: URL) throws {
@@ -36,7 +38,9 @@ public struct InstalledBuild: Sendable, Equatable {
         guard let epoch = (info["ShisaSecurityEpoch"] as? String).flatMap(Int.init) else {
             throw ManifestError.field("ShisaSecurityEpoch of the installed app")
         }
-        self.init(build: build, epoch: epoch)
+        self.build = build
+        self.epoch = epoch
+        feeds = try ReleaseFeeds(info: info)
     }
 }
 
@@ -46,11 +50,15 @@ public struct TrustedManifest: Sendable, Equatable, Codable {
     public let hash: String
     public let build: Int
     public let keys: ManifestPublicKeys
+    public let epoch: Int?
+    public let feed: ReleaseFeed?
 
-    public init(hash: String, build: Int, keys: ManifestPublicKeys) {
+    public init(hash: String, build: Int, keys: ManifestPublicKeys, epoch: Int? = nil, feed: ReleaseFeed? = nil) {
         self.hash = hash
         self.build = build
         self.keys = keys
+        self.epoch = epoch
+        self.feed = feed
     }
 }
 
@@ -90,10 +98,11 @@ public enum UpdateGate {
 
     public static func decide(
         item: GateItem, installed: InstalledBuild, trusted: TrustedManifest?, recovery: ManifestPublicKeys,
-        fetcher: ManifestFetcher
+        fetcher: ManifestFetcher, destination: ReleaseFeed? = nil
     ) -> Result<AcceptedUpdate, UpdateRefusal> {
         do {
-            return .success(try check(item: item, installed: installed, trusted: trusted, recovery: recovery, fetcher: fetcher))
+            return .success(try check(item: item, installed: installed, trusted: trusted, recovery: recovery,
+                                      fetcher: fetcher, destination: destination ?? installed.feeds?.installed))
         } catch {
             return .failure(error)
         }
@@ -101,9 +110,15 @@ public enum UpdateGate {
 
     static func check(
         item: GateItem, installed: InstalledBuild, trusted: TrustedManifest?, recovery: ManifestPublicKeys,
-        fetcher: ManifestFetcher
+        fetcher: ManifestFetcher, destination: ReleaseFeed?
     ) throws(UpdateRefusal) -> AcceptedUpdate {
         guard let trusted else { throw UpdateRefusal.notTrustedYet }
+        if let feeds = installed.feeds {
+            guard trusted.build == installed.build, trusted.epoch == installed.epoch, trusted.feed == feeds.installed else {
+                throw .notTrustedYet
+            }
+            guard let destination, feeds[destination.channel] == destination else { throw .requestChanged }
+        }
         let manifest = try parse(fetch(fetcher.manifest(forBuild: item.version), build: item.version))
         guard String(manifest.build) == item.version else {
             throw UpdateRefusal.buildDiffersFromItem(manifest: manifest.build, item: item.version)
@@ -119,13 +134,15 @@ public enum UpdateGate {
         guard UInt64(manifest.pkgSize) == item.length else {
             throw UpdateRefusal.sizeDiffers(manifest: manifest.pkgSize, item: item.length)
         }
+        if let destination { try checkFeed(manifest, expected: destination) }
+        if destination == nil, manifest.channel != nil { throw .notTrustedYet }
         let keys = try verifyChain(from: manifest, to: trusted, recovery: recovery, fetcher: fetcher)
         if let tooNew { throw tooNew }
         return AcceptedUpdate(manifest: manifest, keys: keys)
     }
 
     static func epochTooNew(_ manifest: ReleaseManifest, installed: InstalledBuild) -> UpdateRefusal? {
-        if manifest.epoch > installed.epoch + 1 {
+        if manifest.epoch > installed.epoch, manifest.epoch - installed.epoch > 1 {
             return .epochSkipped(manifest: manifest.epoch, installed: installed.epoch)
         }
         if manifest.minEpoch > installed.epoch {
@@ -199,12 +216,23 @@ public enum UpdateGate {
         guard manifest.epoch == own.epoch else {
             throw UpdateRefusal.notThisEpoch(manifest: manifest.epoch, own: own.epoch)
         }
+        if let feeds = own.feeds, !(feeds.allowsLegacyManifest && manifest.isLegacy) {
+            try checkFeed(manifest, expected: feeds.installed)
+        }
+        if own.feeds == nil, manifest.channel != nil { throw .notTrustedYet }
         do {
             try manifest.verifyAnchored(own: keys.manifest)
         } catch {
             throw UpdateRefusal.manifest(error)
         }
-        return TrustedManifest(hash: manifest.hash, build: manifest.build, keys: keys.manifest)
+        return TrustedManifest(hash: manifest.hash, build: manifest.build, keys: keys.manifest,
+                               epoch: own.feeds.map { _ in own.epoch }, feed: own.feeds?.installed)
+    }
+
+    static func checkFeed(_ manifest: ReleaseManifest, expected: ReleaseFeed) throws(UpdateRefusal) {
+        guard manifest.channel == expected.channel, manifest.feedID == expected.identity else {
+            throw .wrongFeed(channel: expected.channel)
+        }
     }
 
     static func fetch(_ result: FetchResult, build: String) throws(UpdateRefusal) -> Data {
@@ -303,6 +331,11 @@ private struct ManifestChain {
         let parentBuild = manifests[parent]?.build ?? trusted.build
         guard manifest.build > parentBuild else {
             refuse(.chainBuildNotLower(hash: parent, parent: parentBuild, child: manifest.build))
+            return
+        }
+        if manifest.channel != nil, let parentEpoch = manifests[parent]?.epoch ?? trusted.epoch,
+           !(manifest.minEpoch <= parentEpoch && parentEpoch <= manifest.epoch && manifest.epoch - parentEpoch <= 1) {
+            refuse(.chainEpochInvalid(hash: parent, parent: parentEpoch, child: manifest.epoch))
             return
         }
         do {

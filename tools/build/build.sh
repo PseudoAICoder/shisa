@@ -86,6 +86,7 @@ DisableExecutionPolicyExceptionRegistration=YES /usr/bin/sandbox-exec -p '
 check_signed_app "$app" --identity "$identity"
 sources_after=$(python3 "$stamp_helper" snapshot "$root" "$signing_config_path")
 overrides=()
+if [ "$release_channel" = staging ]; then overrides+=("SHISA_RELEASE_CHANNEL=$release_channel"); fi
 if [ "$epoch" != "$release_epoch" ]; then overrides+=("SHISA_EPOCH=$epoch"); fi
 if [ "$previous_epoch" != "$release_previous_epoch" ]; then overrides+=("SHISA_PREVIOUS_EPOCH=$previous_epoch"); fi
 python3 "$stamp_helper" write "$app" "$sources_before" "$sources_after" "$configuration" \

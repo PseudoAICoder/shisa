@@ -116,6 +116,20 @@ final class UpgradeFixture {
         #expect(throws: (any Error).self) { try Shisa.parseAsRoot(["upgrade", "x.pkg"]) }
     }
 
+    @Test func parsesTheSwitchCommandsAndExplicitOfflineDestination() throws {
+        let request = try #require(try Shisa.parseAsRoot(["upgrade", "--channel", "staging"]) as? UpgradeCommand)
+        #expect(request.channel == "staging")
+        #expect(request.manifests == nil)
+        let status = try #require(try Shisa.parseAsRoot(["upgrade", "--channel-status"]) as? UpgradeCommand)
+        #expect(status.channelStatus)
+        let cancel = try #require(try Shisa.parseAsRoot(["upgrade", "--cancel-switch"]) as? UpgradeCommand)
+        #expect(cancel.cancelSwitch)
+        let offline = try #require(try Shisa.parseAsRoot(["upgrade", "Shisa.pkg", "--channel", "production", "--manifests", "m"]) as? UpgradeCommand)
+        #expect(offline.channel == "production")
+        #expect(throws: (any Error).self) { try Shisa.parseAsRoot(["upgrade", "--channel", "test"]) }
+        #expect(throws: (any Error).self) { try Shisa.parseAsRoot(["upgrade", "--channel", "staging", "--cancel-switch"]) }
+    }
+
     @Test func aHoldReasonRefusesTheInstallBeforeAnyChange() throws {
         let fixture = try UpgradeFixture()
         try fixture.installApp(build: 1)

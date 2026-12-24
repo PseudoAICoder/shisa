@@ -51,9 +51,14 @@ public enum UpdateRefusal: Error, Equatable, Sendable, CustomStringConvertible {
     case chainManifestMissing(hash: String)
     case chainHashMismatch(hash: String)
     case chainBuildNotLower(hash: String, parent: Int, child: Int)
+    case chainEpochInvalid(hash: String, parent: Int, child: Int)
     case chainEnds(steps: Int, lastAccepted: String)
     case chainTooLong(limit: Int)
     case chainLinkInvalid(hash: String, ManifestError)
+    case wrongFeed(channel: ReleaseChannel)
+    case requestChanged
+    case updateInProgress
+    case installedTrustChanged
 
     /// The epoch of the update is too new for this Mac: the gate tries the next older item (12.3).
     public var isEpochTooNew: Bool {
@@ -99,12 +104,22 @@ public enum UpdateRefusal: Error, Equatable, Sendable, CustomStringConvertible {
             "chain: the host's manifest \(hash.prefix(12))… has another hash"
         case .chainBuildNotLower(let hash, let parent, let child):
             "chain: parent manifest \(hash.prefix(12))… has build \(parent), which must be lower than build \(child)"
+        case .chainEpochInvalid(let hash, let parent, let child):
+            "chain: parent manifest \(hash.prefix(12))… at epoch \(parent) cannot lead to epoch \(child)"
         case .chainEnds(let steps, let lastAccepted):
             "chain: the path ends after \(steps) step(s) without the last accepted manifest \(lastAccepted.prefix(12))…"
         case .chainTooLong(let limit):
             "chain: longer than \(limit) steps"
         case .chainLinkInvalid(let hash, let error):
             "chain: manifest \(hash.prefix(12))…: \(error.description)"
+        case .wrongFeed(let channel):
+            "the signed release manifest does not match the approved \(channel.rawValue) feed"
+        case .requestChanged:
+            "the update channel request changed. Start a new update check"
+        case .updateInProgress:
+            "another update is in progress. Wait for it to finish"
+        case .installedTrustChanged:
+            "the installed build does not match the last trusted release. Verify the update before continuing"
         }
     }
 }

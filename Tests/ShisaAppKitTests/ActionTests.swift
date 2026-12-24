@@ -119,6 +119,20 @@ import Testing
         #expect(updates.waitsFor.isEmpty)
     }
 
+    @Test func cancelingAnInstallClearsTheWaitReason() async {
+        let fixture = Fixture()
+        let reads = Mutex(0)
+        let updates = UpdateModel(preferences: fixture.preferences, readLastCheck: { nil }, readHoldReasons: {
+            reads.withLock {
+                $0 += 1
+                return $0 == 1 ? ["a file is open"] : []
+            }
+        }, wait: { _ in withUnsafeCurrentTask { $0?.cancel() } })
+        await Task { await updates.waitUntilFree() }.value
+        #expect(reads.withLock { $0 } == 1)
+        #expect(updates.waitsFor.isEmpty)
+    }
+
     @Test func theRecoveryKeyAndTheDaemonHoldAnUpdate() {
         let fixture = Fixture()
         var holds = true

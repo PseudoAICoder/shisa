@@ -78,7 +78,7 @@ def validate_target(name, app_id, settings, expected, profile, directory):
     if name == 'ShisaCLI':
         check(f'{label} embedded Info.plist', settings.get('CREATE_INFOPLIST_SECTION_IN_BINARY'), 'YES')
     elif name == 'Shisa':
-        for key in ('SUFeedURL', 'SUPublicEDKey'):
+        for key in ('SUFeedURL', 'SUPublicEDKey', 'ShisaReleaseChannel', 'ShisaProductionFeedURL', 'ShisaStagingFeedURL'):
             check(f'{label} {key}', expand(info[key], settings), expected[key])
     elif name == 'ShisaFS':
         fs = info.get('EXAppExtensionAttributes')
@@ -147,6 +147,9 @@ def validate_project(project, env):
             'DEVELOPMENT_TEAM': team,
             'CODE_SIGN_STYLE': 'Manual',
             'FSShortName': env[f'SHISA_GEN_{variant}_FS_NAME'],
+            'ShisaReleaseChannel': env['SHISA_GEN_CHANNEL'],
+            'ShisaProductionFeedURL': env[f'SHISA_GEN_{variant}_PRODUCTION_URL'],
+            'ShisaStagingFeedURL': env[f'SHISA_GEN_{variant}_STAGING_URL'],
             'SUFeedURL': env[f'SHISA_GEN_{variant}_FEED_URL'],
             'SUPublicEDKey': env[f'SHISA_GEN_{variant}_FEED_KEY'],
         }
