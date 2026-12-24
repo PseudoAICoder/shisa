@@ -50,6 +50,7 @@ public enum UpdateRefusal: Error, Equatable, Sendable, CustomStringConvertible {
     case sizeDiffers(manifest: Int, item: UInt64)
     case chainManifestMissing(hash: String)
     case chainHashMismatch(hash: String)
+    case chainBuildNotLower(hash: String, parent: Int, child: Int)
     case chainEnds(steps: Int, lastAccepted: String)
     case chainTooLong(limit: Int)
     case chainLinkInvalid(hash: String, ManifestError)
@@ -96,8 +97,10 @@ public enum UpdateRefusal: Error, Equatable, Sendable, CustomStringConvertible {
             "chain: manifest \(hash.prefix(12))… not found on the host"
         case .chainHashMismatch(let hash):
             "chain: the host's manifest \(hash.prefix(12))… has another hash"
+        case .chainBuildNotLower(let hash, let parent, let child):
+            "chain: parent manifest \(hash.prefix(12))… has build \(parent), which must be lower than build \(child)"
         case .chainEnds(let steps, let lastAccepted):
-            "chain: the prev chain ends after \(steps) step(s) without the last accepted manifest \(lastAccepted.prefix(12))…"
+            "chain: the path ends after \(steps) step(s) without the last accepted manifest \(lastAccepted.prefix(12))…"
         case .chainTooLong(let limit):
             "chain: longer than \(limit) steps"
         case .chainLinkInvalid(let hash, let error):

@@ -108,10 +108,17 @@ struct SignManifest: ParsableCommand {
     @Option(help: "ShisaSecurityEpoch of the build.") var epoch: Int
     @Option(help: "Lowest installed epoch that can install this build (default: --epoch).") var minEpoch: Int?
     @Option(help: "Sparkle EdDSA signature of the pkg (sign_update -p).") var edSignature: String
-    @Option(help: "Hash of the previous manifest, or none for the first manifest.") var prev: String
+    @Option(help: "Hash of the first parent, or none for the first manifest.") var prev: String
+    @Option(help: "Hash of an additional parent for a merge. Repeat for each additional parent.") var mergeParent: [String] = []
     @Option(help: "A next_keys file from sign-next-keys.") var nextKeys: String?
     @Option(help: "Release time, ISO 8601 (default: now).") var released: String?
     @Option(help: "Output file.") var out: String
+
+    func validate() throws {
+        if !mergeParent.isEmpty, prev == "none" {
+            throw ValidationError("a merge requires the hash of the first parent in --prev")
+        }
+    }
 
     func run() throws {
         let pkgURL = fileURL(pkg)
@@ -123,7 +130,7 @@ struct SignManifest: ParsableCommand {
             version: version, build: build, epoch: epoch, minEpoch: minEpoch ?? epoch,
             pkgSHA256: try sha256Hex(fileAt: pkgURL), pkgSize: size, edSignature: edSignature,
             released: released ?? ISO8601DateFormatter().string(from: Date()),
-            prev: prev == "none" ? nil : prev, nextKeys: next)
+            parents: prev == "none" ? [] : [prev] + mergeParent, nextKeys: next)
         let signer = try KeyFolder.signer(in: fileURL(key), reason: "sign the Shisa release manifest for build \(build)")
         let manifest = try unsigned.signed(by: signer)
         try manifest.verifySignatures(next?.keys ?? signer.publicKeys)
@@ -203,7 +210,7 @@ struct Verify: ParsableCommand {
 }
 
 struct Hash: ParsableCommand {
-    static let configuration = CommandConfiguration(abstract: "Print the hash of a manifest (the value of prev).")
+    static let configuration = CommandConfiguration(abstract: "Print the hash of a manifest for use as a parent.")
 
     @Option(help: "Manifest file.") var manifest: String
 

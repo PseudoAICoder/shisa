@@ -48,6 +48,32 @@ import Testing
         #expect(decided == ["4", "3"])
     }
 
+    @Test func stagingFeedOffersItsEpochBridgeBeforeTheMerge() throws {
+        let staging = try release(build: 2, epoch: 1, minEpoch: 1, prev: one)
+        let main = try release(build: 3, epoch: 2, minEpoch: 1, prev: one)
+        let bridge = try release(build: 4, epoch: 2, minEpoch: 1, prev: staging)
+        var unsigned = fixture.unsigned(build: 5, epoch: 3, prev: nil)
+        unsigned.minEpoch = 2
+        unsigned.parents = [main.hash, bridge.hash]
+        let merge = try fixture.signed(unsigned)
+        fixture.host.publish(merge)
+
+        let bridgeItem = fixture.item(for: bridge)
+        let mergeItem = fixture.item(for: merge)
+        let items = [bridgeItem, mergeItem]
+        let fallback = UpdateGate.choose(items: items, installed: InstalledBuild(build: 2, epoch: 1)) {
+            fixture.decide($0, installed: InstalledBuild(build: 2, epoch: 1), trusted: fixture.trusted(staging))
+        }
+        #expect(fallback == .accepted(
+            item: bridgeItem, AcceptedUpdate(manifest: bridge, keys: fixture.key.publicKeys),
+            skipped: [SkippedItem(item: mergeItem, refusal: .epochSkipped(manifest: 3, installed: 1))]))
+
+        let next = UpdateGate.choose(items: items, installed: InstalledBuild(build: 4, epoch: 2)) {
+            fixture.decide($0, installed: InstalledBuild(build: 4, epoch: 2), trusted: fixture.trusted(bridge))
+        }
+        #expect(next == .accepted(item: mergeItem, AcceptedUpdate(manifest: merge, keys: fixture.key.publicKeys), skipped: []))
+    }
+
     @Test func minEpochAboveTheInstalledEpochIsSkipped() throws {
         let bridge = try release(build: 2, epoch: 2, minEpoch: 1, prev: one)
         let later = try release(build: 3, epoch: 2, minEpoch: 2, prev: bridge)

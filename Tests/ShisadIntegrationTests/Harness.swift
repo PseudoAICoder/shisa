@@ -4,9 +4,6 @@ import Foundation
 import ShisaCore
 import Testing
 
-// Use internal-only/scripts/integration-vm.sh to run these tests: it runs them in a virtual machine and turns the Debug FSKit module on
-// there. A run on this Mac needs the owner to turn "Shisa Debug FS" on in System Settings, so it also needs
-// SHISA_INTEGRATION_ON_THIS_MAC=1. Only the iCloud Drive test needs such a run.
 let integrationOnThisMac = ProcessInfo.processInfo.environment["SHISA_INTEGRATION_ON_THIS_MAC"] == "1"
 let integrationEnabled = ProcessInfo.processInfo.environment["SHISA_INTEGRATION"] == "1"
 

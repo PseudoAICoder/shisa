@@ -1,12 +1,13 @@
 import Foundation
 
-/// A JSON value of the subset that release manifests use (install spec 12.2): strings, integers, `null` and
-/// objects. For this subset the canonical form below is RFC 8785.
+/// A JSON value of the subset that release manifests use (install spec 12.2): strings, integers, `null`,
+/// objects and arrays. For this subset the canonical form below is RFC 8785.
 public enum JSONValue: Sendable, Equatable {
     case string(String)
     case integer(Int)
     case null
     case object([String: JSONValue])
+    case array([JSONValue])
 
     public var string: String? {
         if case .string(let value) = self { value } else { nil }
@@ -20,11 +21,15 @@ public enum JSONValue: Sendable, Equatable {
         if case .object(let value) = self { value } else { nil }
     }
 
+    public var array: [JSONValue]? {
+        if case .array(let value) = self { value } else { nil }
+    }
+
     public var isNull: Bool { self == .null }
 }
 
 public enum CanonicalJSON {
-    /// Parses JSON text. Values outside the subset (arrays, booleans, numbers that are not integers) are refused.
+    /// Parses JSON text. Booleans and numbers that are not integers are refused.
     public static func parse(_ data: Data) throws(ManifestError) -> JSONValue {
         let object: Any
         do {
@@ -45,6 +50,8 @@ public enum CanonicalJSON {
             return quote(string)
         case .integer(let integer):
             return String(integer)
+        case .array(let array):
+            return "[" + array.map(text).joined(separator: ",") + "]"
         case .object(let object):
             let keys = object.keys.sorted { Array($0.utf16).lexicographicallyPrecedes(Array($1.utf16)) }
             return "{" + keys.map { quote($0) + ":" + text(object[$0]!) }.joined(separator: ",") + "}"
@@ -87,8 +94,8 @@ public enum CanonicalJSON {
                 members[key] = try value(member)
             }
             return .object(members)
-        case is [Any]:
-            throw ManifestError.unsupportedValue("array")
+        case let array as [Any]:
+            return .array(try array.map(value))
         default:
             throw ManifestError.unsupportedValue(String(describing: type(of: any)))
         }

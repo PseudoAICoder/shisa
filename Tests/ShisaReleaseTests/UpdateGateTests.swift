@@ -215,6 +215,154 @@ import Testing
     }
 }
 
+@Suite struct UpdateGateMergeTests {
+    let fixture: Fixture
+    let root: ReleaseManifest
+    let main: ReleaseManifest
+    let staging: ReleaseManifest
+    let merge: ReleaseManifest
+
+    init() throws {
+        fixture = try Fixture()
+        root = try fixture.signed(fixture.unsigned(build: 1, prev: nil))
+        main = try fixture.signed(fixture.unsigned(build: 2, prev: root.hash))
+        staging = try fixture.signed(fixture.unsigned(build: 3, prev: root.hash))
+        var unsigned = fixture.unsigned(build: 4, prev: nil)
+        unsigned.parents = [main.hash, staging.hash]
+        merge = try fixture.signed(unsigned)
+        [root, main, staging, merge].forEach(fixture.host.publish)
+    }
+
+    func decide(_ update: ReleaseManifest, from accepted: ReleaseManifest) -> Result<AcceptedUpdate, UpdateRefusal> {
+        fixture.decide(fixture.item(for: update), installed: InstalledBuild(build: accepted.build, epoch: accepted.epoch),
+                       trusted: fixture.trusted(accepted))
+    }
+
+    @Test func bothTipsCommitTheSameMergeWithoutFetchingTheOtherParent() throws {
+        for tip in [main, staging] {
+            let accepted = try #require(decide(merge, from: tip).success)
+            let committed = try UpdateGate.commitPending(
+                accepted.manifest.canonical, own: InstalledBuild(build: merge.build, epoch: merge.epoch),
+                keys: fixture.builtIn).get()
+            #expect(committed == fixture.trusted(merge))
+        }
+        #expect(fixture.host.requests == ["build-4", "build-4"])
+    }
+
+    @Test func acceptsUpdatesFromThreeParentChains() throws {
+        let third = try fixture.signed(fixture.unsigned(build: 4, prev: root.hash))
+        var unsigned = fixture.unsigned(build: 5, prev: nil)
+        unsigned.parents = [main.hash, staging.hash, third.hash]
+        let candidate = try fixture.signed(unsigned)
+        [third, candidate].forEach(fixture.host.publish)
+
+        for parent in [main, staging, third] {
+            #expect(decide(candidate, from: parent).success?.manifest == candidate)
+        }
+        fixture.host.byHash[main.hash] = nil
+        fixture.host.byHash[staging.hash] = nil
+        #expect(decide(candidate, from: root).success?.manifest == candidate)
+    }
+
+    @Test func directlyTrustedParentDoesNotUseTheFetchBudget() throws {
+        var unsigned = fixture.unsigned(build: 5, prev: nil)
+        unsigned.parents = (0..<UpdateGate.maxChainSteps).map { sha256Hex(Data("parent-\($0)".utf8)) }
+        unsigned.parents.append(staging.hash)
+        let candidate = try fixture.signed(unsigned)
+        fixture.host.publish(candidate)
+
+        #expect(decide(candidate, from: staging).success?.manifest == candidate)
+        #expect(fixture.host.requests == ["build-5"])
+    }
+
+    @Test func laterReleaseCanCrossTheMergeFromEitherBranch() throws {
+        let release = try fixture.signed(fixture.unsigned(build: 5, prev: merge.hash))
+        fixture.host.publish(release)
+        for trusted in [root, main, staging, merge] {
+            #expect(decide(release, from: trusted).success?.manifest == release)
+        }
+    }
+
+    @Test func missingOrMalformedFirstParentDoesNotBlockAValidAlternatePath() {
+        for invalid in [nil, Data("invalid".utf8), staging.canonical] {
+            fixture.host.byHash[main.hash] = invalid
+            #expect(decide(merge, from: root).success?.manifest == merge)
+        }
+    }
+
+    @Test func invalidFirstParentSignatureDoesNotBlockAValidAlternatePath() throws {
+        let rogue = try fixture.unsigned(build: 2, prev: root.hash).signed(by: SoftwareHybridKey())
+        var unsigned = fixture.unsigned(build: 4, prev: nil)
+        unsigned.parents = [rogue.hash, staging.hash]
+        let candidate = try fixture.signed(unsigned)
+        [rogue, candidate].forEach(fixture.host.publish)
+        #expect(decide(candidate, from: root).success?.manifest == candidate)
+        fixture.host.byHash[staging.hash] = nil
+        #expect(decide(candidate, from: root).failure == .chainLinkInvalid(hash: rogue.hash, .mldsaInvalid))
+    }
+
+    @Test func wrongMergeSignerIsRefusedOnBothPaths() throws {
+        let rogue = try SoftwareHybridKey()
+        var unsigned = fixture.unsigned(build: 4, prev: nil)
+        unsigned.parents = [main.hash, staging.hash]
+        let candidate = try unsigned.signed(by: rogue)
+        fixture.host.publish(candidate)
+        for tip in [main, staging] {
+            #expect(decide(candidate, from: tip).failure == .manifest(.mldsaInvalid))
+        }
+    }
+
+    @Test func bothPathsUseTheSameKeyAfterAStagingRotation() throws {
+        let stagingKey = try SoftwareHybridKey()
+        let stagingRoot = try fixture.unsigned(build: 3, prev: nil).signed(by: stagingKey)
+        var bridge = fixture.unsigned(build: 4, prev: stagingRoot.hash)
+        bridge.nextKeys = try NextKeys.sign(keys: fixture.key.publicKeys, as: .current, with: stagingKey)
+        let stagingTip = try fixture.signed(bridge)
+        var unsigned = fixture.unsigned(build: 5, prev: nil)
+        unsigned.parents = [main.hash, stagingTip.hash]
+        let candidate = try fixture.signed(unsigned)
+        [stagingRoot, stagingTip, candidate].forEach(fixture.host.publish)
+        let accepted = fixture.decide(
+            fixture.item(for: candidate), installed: InstalledBuild(build: stagingRoot.build, epoch: stagingRoot.epoch),
+            trusted: TrustedManifest(hash: stagingRoot.hash, build: stagingRoot.build, keys: stagingKey.publicKeys))
+        #expect(accepted.success?.keys == fixture.key.publicKeys)
+        #expect(decide(candidate, from: main).success?.keys == fixture.key.publicKeys)
+    }
+
+    @Test func refusesAParentWithAHigherBuild() throws {
+        let higher = try fixture.signed(fixture.unsigned(build: 8, prev: root.hash))
+        let candidate = try fixture.signed(fixture.unsigned(build: 7, prev: higher.hash))
+        [higher, candidate].forEach(fixture.host.publish)
+        #expect(decide(candidate, from: root).failure == .chainBuildNotLower(hash: higher.hash, parent: 8, child: 7))
+    }
+
+    @Test func findsTheShorterBranchBeforeTheFetchLimit() throws {
+        var long = main
+        for build in 5...(UpdateGate.maxChainSteps + 5) {
+            long = try fixture.signed(fixture.unsigned(build: build, prev: long.hash))
+            fixture.host.publish(long)
+        }
+        var unsigned = fixture.unsigned(build: long.build + 1, prev: nil)
+        unsigned.parents = [long.hash, staging.hash]
+        let candidate = try fixture.signed(unsigned)
+        fixture.host.publish(candidate)
+        #expect(decide(candidate, from: root).success?.manifest == candidate)
+        #expect(fixture.host.requests == ["build-\(candidate.build)", long.hash, staging.hash])
+    }
+
+    @Test func doesNotFetchASharedMissingAncestorTwice() throws {
+        let missing = sha256Hex(Data("missing".utf8))
+        let first = try fixture.signed(fixture.unsigned(build: 2, prev: missing))
+        let second = try fixture.signed(fixture.unsigned(build: 3, prev: missing))
+        var unsigned = fixture.unsigned(build: 4, prev: nil)
+        unsigned.parents = [first.hash, second.hash]
+        let candidate = try fixture.signed(unsigned)
+        [first, second, candidate].forEach(fixture.host.publish)
+        #expect(decide(candidate, from: root).failure == .chainManifestMissing(hash: missing))
+        #expect(fixture.host.requests == ["build-4", first.hash, second.hash, missing])
+    }
+}
+
 @Suite struct FirstTrustTests {
     @Test func d7TrustsTheManifestOfTheOwnBuild() throws {
         let fixture = try Fixture()

@@ -8,6 +8,7 @@ struct InitCommand: DocumentedCommand {
     static let doc = CommandDoc(
         details: [
             "Run it once, after the install. The recovery key is the only way to read the vault without this Mac's Secure Enclave key; it is not stored anywhere else.",
+            "After it creates the vault, init prints the Shisa mascot.",
             "In a terminal, init waits until you type `saved`.",
         ],
         changes: "creates the vault, the device key and the keychain items. With --replace-keys, deletes those of an earlier vault first. When a vault exists, --replace-keys works only if it has no file, no deleted file, no old version and no watched folder, and the daemon asks for Touch ID.",
@@ -39,6 +40,7 @@ struct InitCommand: DocumentedCommand {
 
     func initialize(using client: VaultClient) throws {
         let result = try client.initialize(replaceKeys: replaceKeys)
+        MascotCommand.printMascot()
         Console.out("Created vault. RECOVERY KEY (store it in your password manager, shown once):")
         Console.out("  \(result.value.recoveryKey)")
         if isatty(STDIN_FILENO) == 1 && isatty(STDOUT_FILENO) == 1 {

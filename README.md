@@ -36,6 +36,6 @@ Yes, we need that! Remote approval extensions are WIP.
 
 ## How it works
 
-![Components at high level](assets/images/highlevel.svg)
+![Components at high level](assets/images/highlevel.png)
 
-![Cryptography](assets/images/cryptography.svg)
+![Cryptography](assets/images/cryptography.png)

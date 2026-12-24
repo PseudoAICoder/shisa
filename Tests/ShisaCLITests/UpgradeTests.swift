@@ -88,7 +88,7 @@ final class UpgradeFixture {
         let manifest = try ReleaseManifest.Unsigned(
             version: "0.\(build).0", build: build, epoch: 1, minEpoch: 1, pkgSHA256: sha256Hex(contents), pkgSize: contents.count,
             edSignature: try sparkle.signature(for: contents).base64EncodedString(), released: "2026-12-12T00:00:00Z",
-            prev: prev?.hash
+            parents: prev.map { [$0.hash] } ?? []
         ).signed(by: key)
         try manifest.canonical.write(to: folder.appending(path: "build-\(build).json"))
         try manifest.canonical.write(to: folder.appending(path: "\(manifest.hash).json"))

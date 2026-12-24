@@ -38,11 +38,13 @@ final class HandFixture {
 
     @discardableResult
     func release(
-        build: Int, epoch: Int = 1, minEpoch: Int? = nil, prev: ReleaseManifest?, signer: HybridSigner? = nil, publish: Bool = true
+        build: Int, epoch: Int = 1, minEpoch: Int? = nil, prev: ReleaseManifest?, mergeWith: ReleaseManifest? = nil,
+        signer: HybridSigner? = nil, publish: Bool = true
     ) throws -> ReleaseManifest {
         let contents = Data("pkg \(build) \(UUID().uuidString)".utf8)
         try contents.write(to: pkg(build))
         var unsigned = fixture.unsigned(build: build, epoch: epoch, prev: prev?.hash, pkg: contents)
+        if let mergeWith { unsigned.parents.append(mergeWith.hash) }
         unsigned.minEpoch = minEpoch ?? epoch
         unsigned.edSignature = try sparkle.signature(for: contents).base64EncodedString()
         let manifest = try unsigned.signed(by: signer ?? fixture.key)
@@ -104,6 +106,33 @@ final class HandFixture {
         let two = try hand.release(build: 2, prev: one)
         let three = try hand.release(build: 3, prev: two)
         #expect(hand.update.prepare(pkg: hand.pkg(3)).success?.manifest == three)
+    }
+
+    @Test func stagesFromReleaseAndCommitsTheSameMergeFromEitherBranch() throws {
+        let hand = try HandFixture()
+        let root = try hand.release(build: 1, prev: nil)
+        let main = try hand.release(build: 2, prev: root)
+        let staging = try hand.release(build: 3, prev: root)
+        let merge = try hand.release(build: 4, prev: main, mergeWith: staging)
+
+        try hand.installApp(build: root.build)
+        let preparedStaging = try #require(hand.update.prepare(pkg: hand.pkg(staging.build)).success)
+        #expect(preparedStaging.manifest == staging)
+        try hand.installApp(build: staging.build)
+        _ = try #require(hand.update.commitInstalled(staging).success)
+
+        for parent in [staging, main] {
+            try hand.installApp(build: parent.build)
+            try hand.update.store.saveLastAccepted(hand.fixture.trusted(parent))
+            let prepared = try #require(hand.update.prepare(pkg: hand.pkg(merge.build)).success)
+            #expect(prepared.manifest == merge)
+            #expect(hand.update.store.lastAccepted() == hand.fixture.trusted(parent))
+
+            try hand.installApp(build: merge.build)
+            let checked = try PackageCheck.verify(manifest: hand.update.store.pendingURL, pkg: hand.pkg(merge.build), app: hand.app)
+            _ = try #require(hand.update.commitInstalled(checked).success)
+            #expect(hand.update.store.lastAccepted() == hand.fixture.trusted(merge))
+        }
     }
 
     @Test func epochChangeByOne() throws {

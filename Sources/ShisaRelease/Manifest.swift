@@ -3,7 +3,8 @@ import Foundation
 /// A release manifest (install spec 12.2). `fields` keeps every member, so that a field this build does not
 /// know is still part of the signed message and of the hash.
 public struct ReleaseManifest: Sendable, Equatable {
-    public static let type = "shisa/v1/release-manifest"
+    private static let legacyType = "shisa/v1/release-manifest"
+    public static let type = "shisa/v2/release-manifest"
     public static let context = Data(type.utf8)
 
     public let fields: [String: JSONValue]
@@ -15,8 +16,9 @@ public struct ReleaseManifest: Sendable, Equatable {
     public let pkgSize: Int
     public let edSignature: String
     public let released: String
-    public let prev: String?
+    public let parents: [String]
     public let nextKeys: NextKeys?
+    private let signatureContext: Data
 
     public init(data: Data) throws(ManifestError) {
         guard let object = try CanonicalJSON.parse(data).object else { throw ManifestError.notObject }
@@ -25,7 +27,8 @@ public struct ReleaseManifest: Sendable, Equatable {
 
     public init(fields: [String: JSONValue]) throws(ManifestError) {
         guard let type = fields["t"]?.string else { throw ManifestError.field("t") }
-        guard type == Self.type else { throw ManifestError.wrongType(type) }
+        guard type == Self.type || type == Self.legacyType else { throw ManifestError.wrongType(type) }
+        signatureContext = Data(type.utf8)
         func string(_ key: String) throws(ManifestError) -> String {
             guard let value = fields[key]?.string, !value.isEmpty else { throw ManifestError.field(key) }
             return value
@@ -45,19 +48,31 @@ public struct ReleaseManifest: Sendable, Equatable {
         pkgSize = try integer("pkg_size")
         edSignature = try string("ed_signature")
         released = try string("released")
-        switch fields["prev"] {
-        case .null: prev = nil
-        case .string(let hash) where isSHA256Hex(hash): prev = hash
-        default: throw ManifestError.field("prev")
+        if type == Self.legacyType {
+            guard fields["parents"] == nil else { throw ManifestError.field("parents") }
+            switch fields["prev"] {
+            case .null: parents = []
+            case .string(let hash) where isSHA256Hex(hash): parents = [hash]
+            default: throw ManifestError.field("prev")
+            }
+        } else {
+            guard fields["prev"] == nil else { throw ManifestError.field("prev") }
+            guard let values = fields["parents"]?.array else { throw ManifestError.field("parents") }
+            let hashes = values.compactMap(\.string)
+            guard hashes.count == values.count, hashes.allSatisfy(isSHA256Hex), Set(hashes).count == hashes.count else {
+                throw ManifestError.field("parents")
+            }
+            parents = hashes
         }
         switch fields["next_keys"] {
         case .null: nextKeys = nil
-        case .some(let value): nextKeys = try NextKeys(json: value)
+        case .some(let value) where parents.count < 2: nextKeys = try NextKeys(json: value)
+        case .some: throw ManifestError.field("next_keys")
         case nil: throw ManifestError.field("next_keys")
         }
     }
 
-    /// The fields that a release signs. `prev` nil gives `null` (the first manifest of a chain).
+    /// The fields that a release signs. An empty `parents` array starts a chain.
     public struct Unsigned: Sendable {
         public var version: String
         public var build: Int
@@ -67,12 +82,12 @@ public struct ReleaseManifest: Sendable, Equatable {
         public var pkgSize: Int
         public var edSignature: String
         public var released: String
-        public var prev: String?
+        public var parents: [String]
         public var nextKeys: NextKeys?
 
         public init(
             version: String, build: Int, epoch: Int, minEpoch: Int, pkgSHA256: String, pkgSize: Int,
-            edSignature: String, released: String, prev: String?, nextKeys: NextKeys? = nil
+            edSignature: String, released: String, parents: [String], nextKeys: NextKeys? = nil
         ) {
             self.version = version
             self.build = build
@@ -82,7 +97,7 @@ public struct ReleaseManifest: Sendable, Equatable {
             self.pkgSize = pkgSize
             self.edSignature = edSignature
             self.released = released
-            self.prev = prev
+            self.parents = parents
             self.nextKeys = nextKeys
         }
 
@@ -97,15 +112,15 @@ public struct ReleaseManifest: Sendable, Equatable {
                 "pkg_size": .integer(pkgSize),
                 "ed_signature": .string(edSignature),
                 "released": .string(released),
-                "prev": prev.map(JSONValue.string) ?? .null,
+                "parents": .array(parents.map(JSONValue.string)),
                 "next_keys": nextKeys?.json ?? .null,
             ]
         }
 
         public func signed(by signer: HybridSigner) throws -> ReleaseManifest {
-            let message = CanonicalJSON.encode(.object(fields))
-            var all = fields
-            all["sig"] = try signer.sign(message, context: ReleaseManifest.context).json
+            let manifest = try ReleaseManifest(fields: fields)
+            var all = manifest.fields
+            all["sig"] = try signer.sign(manifest.signedMessage, context: ReleaseManifest.context).json
             return try ReleaseManifest(fields: all)
         }
     }
@@ -120,12 +135,12 @@ public struct ReleaseManifest: Sendable, Equatable {
     /// The canonical JSON with `sig`: the file on the host and the input of `hash`.
     public var canonical: Data { CanonicalJSON.encode(.object(fields)) }
 
-    /// SHA-256 of the canonical JSON with `sig`, the value that `prev` of the next manifest names.
+    /// SHA-256 of the canonical JSON with `sig`, the value that a child manifest lists in `parents`.
     public var hash: String { sha256Hex(canonical) }
 
     public func verifySignatures(_ keys: ManifestPublicKeys) throws(ManifestError) {
         let signature = try HybridSignature(json: fields["sig"])
-        try keys.verify(signature, message: signedMessage, context: Self.context)
+        try keys.verify(signature, message: signedMessage, context: signatureContext)
     }
 
     /// The key that must have signed this manifest, given the key in effect before it: `next_keys` takes effect from

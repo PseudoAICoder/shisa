@@ -159,48 +159,13 @@ public enum UpdateGate {
         return .nothing(skipped: skipped)
     }
 
-    /// Follows `prev` from `manifest` back to the trusted hash, then checks each signature from the oldest to
-    /// `manifest`, with the key in effect at each step. Returns the key in effect at `manifest`.
+    /// Checks a signed path from the trusted hash to the candidate and returns the candidate's key.
     public static func verifyChain(
         from manifest: ReleaseManifest, to trusted: TrustedManifest, recovery: ManifestPublicKeys,
         fetcher: ManifestFetcher
     ) throws(UpdateRefusal) -> ManifestPublicKeys {
-        var links: [ReleaseManifest] = []
-        var link = manifest.prev
-        while link != trusted.hash {
-            guard let hash = link else { throw UpdateRefusal.chainEnds(steps: links.count, lastAccepted: trusted.hash) }
-            guard links.count < maxChainSteps else { throw UpdateRefusal.chainTooLong(limit: maxChainSteps) }
-            let data: Data
-            switch fetcher.manifest(forHash: hash) {
-            case .found(let found): data = found
-            case .notFound, .failed: throw UpdateRefusal.chainManifestMissing(hash: hash)
-            }
-            let older: ReleaseManifest
-            do {
-                older = try ReleaseManifest(data: data)
-            } catch {
-                throw UpdateRefusal.chainLinkInvalid(hash: hash, error)
-            }
-            guard older.hash == hash else { throw UpdateRefusal.chainHashMismatch(hash: hash) }
-            links.append(older)
-            link = older.prev
-        }
-        var keys = trusted.keys
-        for older in links.reversed() {
-            do {
-                keys = try older.signingKeys(after: keys, recovery: recovery)
-                try older.verifySignatures(keys)
-            } catch {
-                throw UpdateRefusal.chainLinkInvalid(hash: older.hash, error)
-            }
-        }
-        do {
-            keys = try manifest.signingKeys(after: keys, recovery: recovery)
-            try manifest.verifySignatures(keys)
-        } catch {
-            throw UpdateRefusal.manifest(error)
-        }
-        return keys
+        var chain = ManifestChain(candidate: manifest.hash, trusted: trusted, recovery: recovery, fetcher: fetcher)
+        return try chain.verify(manifest)
     }
 
     /// D7: the first trusted manifest of a build is the host's manifest for this build, signed by the build's own
@@ -256,5 +221,103 @@ public enum UpdateGate {
         } catch {
             throw UpdateRefusal.manifest(error)
         }
+    }
+}
+
+private struct ManifestChain {
+    let candidate: String
+    let trusted: TrustedManifest
+    let recovery: ManifestPublicKeys
+    let fetcher: ManifestFetcher
+
+    private var manifests: [String: ReleaseManifest] = [:]
+    private var waitingChildren: [String: [String]] = [:]
+    private var verified: [String: ManifestPublicKeys]
+    private var scheduled: Set<String>
+    private var pending: [(hash: String, distance: Int)] = []
+    private var firstFailure: UpdateRefusal?
+
+    init(candidate: String, trusted: TrustedManifest, recovery: ManifestPublicKeys, fetcher: ManifestFetcher) {
+        self.candidate = candidate
+        self.trusted = trusted
+        self.recovery = recovery
+        self.fetcher = fetcher
+        verified = [trusted.hash: trusted.keys]
+        scheduled = [candidate, trusted.hash]
+    }
+
+    mutating func verify(_ manifest: ReleaseManifest) throws(UpdateRefusal) -> ManifestPublicKeys {
+        guard candidate != trusted.hash else {
+            throw .buildNotHigher(manifest: manifest.build, installed: trusted.build)
+        }
+        discover(manifest, hash: candidate, distance: 0)
+        var next = 0
+        while verified[candidate] == nil, next < pending.count {
+            guard next < UpdateGate.maxChainSteps else { throw .chainTooLong(limit: UpdateGate.maxChainSteps) }
+            let (hash, distance) = pending[next]
+            next += 1
+            do {
+                let parent = try fetch(hash)
+                discover(parent, hash: hash, distance: distance)
+            } catch {
+                refuse(error)
+            }
+        }
+        guard let keys = verified[candidate] else {
+            throw firstFailure ?? .chainEnds(steps: 0, lastAccepted: trusted.hash)
+        }
+        return keys
+    }
+
+    private func fetch(_ hash: String) throws(UpdateRefusal) -> ReleaseManifest {
+        guard case .found(let data) = fetcher.manifest(forHash: hash) else { throw .chainManifestMissing(hash: hash) }
+        let manifest: ReleaseManifest
+        do {
+            manifest = try ReleaseManifest(data: data)
+        } catch {
+            throw .chainLinkInvalid(hash: hash, error)
+        }
+        guard manifest.hash == hash else { throw .chainHashMismatch(hash: hash) }
+        return manifest
+    }
+
+    private mutating func discover(_ manifest: ReleaseManifest, hash: String, distance: Int) {
+        manifests[hash] = manifest
+        guard !manifest.parents.isEmpty, hash == candidate || manifest.build > trusted.build else {
+            refuse(.chainEnds(steps: distance, lastAccepted: trusted.hash))
+            return
+        }
+        for parent in manifest.parents {
+            if let keys = verified[parent] {
+                authorize(hash, after: parent, with: keys)
+                if verified[hash] != nil { return }
+            } else {
+                waitingChildren[parent, default: []].append(hash)
+                if scheduled.insert(parent).inserted { pending.append((parent, distance + 1)) }
+            }
+        }
+    }
+
+    private mutating func authorize(_ hash: String, after parent: String, with keys: ManifestPublicKeys) {
+        guard verified[hash] == nil, let manifest = manifests[hash] else { return }
+        let parentBuild = manifests[parent]?.build ?? trusted.build
+        guard manifest.build > parentBuild else {
+            refuse(.chainBuildNotLower(hash: parent, parent: parentBuild, child: manifest.build))
+            return
+        }
+        do {
+            let signingKeys = try manifest.signingKeys(after: keys, recovery: recovery)
+            try manifest.verifySignatures(signingKeys)
+            verified[hash] = signingKeys
+            for child in waitingChildren.removeValue(forKey: hash) ?? [] {
+                authorize(child, after: hash, with: signingKeys)
+            }
+        } catch {
+            refuse(hash == candidate ? .manifest(error) : .chainLinkInvalid(hash: hash, error))
+        }
+    }
+
+    private mutating func refuse(_ refusal: UpdateRefusal) {
+        if firstFailure == nil { firstFailure = refusal }
     }
 }

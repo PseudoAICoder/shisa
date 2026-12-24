@@ -12,7 +12,7 @@ struct Shisa: ParsableCommand {
             shapes. `list`, `status`, `group list`, `doctor`, `log`, `events` and `skill` take --json. Each error kind has its own exit code.
             """,
         subcommands: [
-            InitCommand.self, ProtectCommand.self, UpdateCommand.self, UnprotectCommand.self, DeleteCommand.self,
+            InitCommand.self, MascotCommand.self, ProtectCommand.self, UpdateCommand.self, UnprotectCommand.self, DeleteCommand.self,
             UndeleteCommand.self, PurgeCommand.self, ListCommand.self, GroupCommand.self,
             StatusCommand.self, ApproveCommand.self, RunCommand.self, LockCommand.self, ReloadCommand.self, LogCommand.self, EventsCommand.self,
             DoctorCommand.self, RecoverCommand.self, UpgradeCommand.self, UninstallCommand.self, SkillCommand.self, ReferenceCommand.self,

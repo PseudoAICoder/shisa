@@ -41,7 +41,8 @@ struct Fixture {
         let pkg = pkg ?? Data("pkg \(build)".utf8)
         return ReleaseManifest.Unsigned(
             version: "0.\(build).0", build: build, epoch: epoch, minEpoch: epoch, pkgSHA256: sha256Hex(pkg),
-            pkgSize: pkg.count, edSignature: "ed-\(build)", released: "2026-12-1\(build % 10)T00:00:00Z", prev: prev)
+            pkgSize: pkg.count, edSignature: "ed-\(build)", released: "2026-12-1\(build % 10)T00:00:00Z",
+            parents: prev.map { [$0] } ?? [])
     }
 
     func signed(_ unsigned: ReleaseManifest.Unsigned, by signer: HybridSigner? = nil) throws -> ReleaseManifest {
