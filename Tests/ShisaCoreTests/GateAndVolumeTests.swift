@@ -1,5 +1,6 @@
 import CryptoKit
 import Darwin
+import Dispatch
 import Foundation
 import Synchronization
 import System
@@ -10,7 +11,7 @@ final class ScriptedApprover: Approver {
     enum Step: Sendable {
         case approve
         case deny
-        case after(Double, ApprovalResult)
+        case after(Double, ApprovalResult, started: DispatchSemaphore? = nil)
     }
 
     let step: Mutex<Step>
@@ -33,7 +34,8 @@ final class ScriptedApprover: Approver {
         switch step.withLock({ $0 }) {
         case .approve: return .approved
         case .deny: return .denied
-        case .after(let seconds, let result):
+        case .after(let seconds, let result, let started):
+            started?.signal()
             do {
                 try await Task.sleep(for: .seconds(seconds))
             } catch {
@@ -190,8 +192,9 @@ func concurrently<T: Sendable>(_ bodies: [@Sendable () -> T]) async -> [T] {
     }
 
     @Test func queuedOpenGivesUpWithoutShowingItsPrompt() async throws {
-        let settings = GateSettings(mode: .hold, hold: 2, window: 5, queueWait: 0.5)
-        let fixture = try GateFixture(step: .after(10, .approved), settings: settings)
+        let promptStarted = DispatchSemaphore(value: 0)
+        let settings = GateSettings(mode: .hold, hold: 5, window: 5, queueWait: 10)
+        let fixture = try GateFixture(step: .after(30, .approved, started: promptStarted), settings: settings)
         let active = fixture.ref(fixture.entries[0])
         let queued = fixture.ref(fixture.entries[1])
         let gate = fixture.gate
@@ -200,11 +203,13 @@ func concurrently<T: Sendable>(_ bodies: [@Sendable () -> T]) async -> [T] {
         let results: [GateDecision?] = await concurrently([
             { gate.open(active, callerUID: uid) },
             {
-                let deadline = ContinuousClock.now + .seconds(1)
-                while approver.callCount == 0 {
-                    guard ContinuousClock.now < deadline else { return nil }
-                    usleep(1_000)
+                guard promptStarted.wait(timeout: .now() + .seconds(15)) == .success else {
+                    Issue.record("The first prompt did not start.")
+                    return nil
                 }
+                var queuedSettings = settings
+                queuedSettings.queueWait = 0.5
+                gate.updateSettings(queuedSettings)
                 return gate.open(queued, callerUID: uid)
             },
         ])
