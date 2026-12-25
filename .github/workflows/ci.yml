@@ -27,4 +27,8 @@ jobs:
       - name: Build the Debug app
         run: tools/build/compile.sh
       - name: Run Swift package tests
-        run: swift test --no-parallel
+        env:
+          INSTALLER_RECOVERY_SUITE: '^ShisaCLITests[.]PkgStopTests/'
+        run: |
+          swift test --no-parallel --skip "$INSTALLER_RECOVERY_SUITE"
+          swift test --parallel --filter "$INSTALLER_RECOVERY_SUITE"
