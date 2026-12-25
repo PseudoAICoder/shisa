@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8" standalone="yes"?><!-- sparkle-sign-warning:
+IMPORTANT: This file was signed by Sparkle. Any modifications to this file requires re-signing this file with generate_appcast or sign_update! The signed signature will be embedded at the end of this file.
+--><rss xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle" version="2.0">
+<channel>
+<title>Shisa</title>
+<item>
+<title>Shisa 0.4.1-staging</title>
+<pubDate>Fri, 25 Dec 2026 08:07:27 +0000</pubDate>
+<sparkle:version>27</sparkle:version>
+<sparkle:shortVersionString>0.4.1-staging</sparkle:shortVersionString>
+<sparkle:minimumSystemVersion>27.0</sparkle:minimumSystemVersion>
+<enclosure url="https://github.com/PseudoAICoder/shisa/releases/download/v0.4.1-staging/Shisa-0.4.1-27.pkg" length="11299745" type="application/octet-stream" sparkle:installationType="package" sparkle:edSignature="CeBIHu+JE/9TMH3IuKjTOI92shN7BPFv3Nb1dYwZaDmimAddqWi5pFOy3aFLuZ67yiUHhX5snTS+fELZnfvnDQ=="></enclosure>
+</item>
+</channel>
+</rss><!-- sparkle-signatures:
+edSignature: gb/5FY9Xrp/OnptjhUnAQ/2Tp0UO9RQM+T3BactPm+BGR46il8d/ZkK/xlOTAvlSC1LKFCevNyL2yVSd7QUjDg==
+length: 1020
+-->
