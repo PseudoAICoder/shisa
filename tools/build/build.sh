@@ -52,8 +52,9 @@ isolated_home=$(mktemp -d "$root/build/$build_flavor-home.XXXXXX")
 trap 'rm -rf "$isolated_home"' EXIT
 profiles="$isolated_home/Library/Developer/Xcode/UserData/Provisioning Profiles"
 mkdir -p "$profiles" "$isolated_home/module-cache"
-identity=$(python3 "$helpers/signing-inputs.py" "$keychain" "$profiles" "$signing_team" "$app_id" \
+signing_inputs=$(python3 "$helpers/signing-inputs.py" "$keychain" "$profiles" "$signing_team" "$app_id" \
     "$app_profile" "$daemon_profile" "$fs_profile")
+IFS=' ' read -r identity certificate_sha256 <<< "$signing_inputs"
 
 rm -f "$app.sources"
 generate_project project.yml "$project"
@@ -83,7 +84,7 @@ DisableExecutionPolicyExceptionRegistration=YES /usr/bin/sandbox-exec -p '
   'OTHER_SWIFT_FLAGS=$(inherited) -disable-sandbox' \
   "CODE_SIGN_IDENTITY=$identity" build
 
-check_signed_app "$app" --identity "$identity"
+check_signed_app "$app" --certificate-sha256 "$certificate_sha256"
 sources_after=$(python3 "$stamp_helper" snapshot "$root" "$signing_config_path")
 overrides=()
 if [ "$release_channel" = staging ]; then overrides+=("SHISA_RELEASE_CHANNEL=$release_channel"); fi

@@ -45,23 +45,29 @@ def read_plist(data, label):
 
 
 def architectures(binary):
-    return run('/usr/bin/lipo', '-archs', binary).stdout.decode().split()
+    result = run('/usr/bin/lipo', '-archs', binary).stdout.decode().split()
+    if not result:
+        raise ValueError(f'{binary}: missing Mach-O architecture')
+    return result
 
 
-def signing_fingerprint(app):
+def signing_certificate(path, arch):
     with tempfile.TemporaryDirectory() as directory:
         prefix = Path(directory) / 'certificate'
-        run(CODESIGN, '--display', f'--extract-certificates={prefix}', app)
+        run(CODESIGN, '--display', '--architecture', arch, f'--extract-certificates={prefix}', path)
         leaf = prefix.with_name(prefix.name + '0')
-        if not leaf.is_file():
-            raise ValueError(f'{app}: missing signing certificate')
-        return hashlib.sha1(leaf.read_bytes()).hexdigest().upper()
+        certificate = leaf.read_bytes() if leaf.is_file() else b''
+        if not certificate:
+            raise ValueError(f'{path} ({arch}): missing signing certificate')
+        return certificate
 
 
-def check_signature(path, binary, requirement, expected_entitlements):
+def check_signature(path, binary, requirement, expected_entitlements, certificate):
     run(CODESIGN, '--verify', '--strict', '-R', '=' + requirement, path)
     for arch in architectures(binary):
         label = f'{path} ({arch})'
+        if signing_certificate(path, arch) != certificate:
+            raise ValueError(f'{label}: signing certificate does not match the app')
         display = run(CODESIGN, '--display', '--verbose=4', '--architecture', arch, '--entitlements', '-', '--xml', path)
         details = display.stderr.decode(errors='replace')
         flags = next((line.split('flags=', 1)[1].split()[0] for line in details.splitlines()
@@ -81,7 +87,7 @@ def profile_entitlements(team, identifier):
     }
 
 
-def check_profile(path, team, identifier, fingerprint):
+def check_profile(path, team, identifier, certificate):
     if path.is_symlink():
         raise ValueError(f'{path}: expected an embedded provisioning profile file')
     profile = read_plist(run('/usr/bin/security', 'cms', '-D', '-i', path).stdout, path)
@@ -92,7 +98,7 @@ def check_profile(path, team, identifier, fingerprint):
     if not isinstance(expiration, datetime) or expiration.replace(tzinfo=timezone.utc) <= datetime.now(timezone.utc):
         raise ValueError(f'{path}: profile has expired or has no expiration date')
     certificates = profile.get('DeveloperCertificates', [])
-    if fingerprint not in {hashlib.sha1(cert).hexdigest().upper() for cert in certificates}:
+    if not isinstance(certificates, list) or certificate not in certificates:
         raise ValueError(f'{path}: profile does not authorize the selected signing certificate')
 
 
@@ -162,14 +168,17 @@ def validate(args):
     base = args.bundle_id
     identifier = base + ('.debug' if args.flavor == 'debug' else '')
     app_group = f'{team}.{identifier}'
-    identity = args.identity if args.identity is not None else signing_fingerprint(app)
+    run(CODESIGN, '--verify', '--deep', '--strict', app)
+    app_binary = contents / 'MacOS/Shisa'
+    certificate = signing_certificate(app, architectures(app_binary)[0])
+    if args.certificate_sha256 is not None:
+        fingerprint = hashlib.sha256(certificate).hexdigest().upper()
+        check(f'{app} signing certificate SHA-256', fingerprint, args.certificate_sha256)
     signer = (
         f'anchor apple generic and certificate leaf[subject.OU] = "{team}" and '
-        'certificate leaf[field.1.2.840.113635.100.6.1.13] and '
-        f'certificate leaf = H"{identity}"'
+        'certificate leaf[field.1.2.840.113635.100.6.1.13]'
     )
 
-    run(CODESIGN, '--verify', '--deep', '--strict', app)
     daemon = contents / 'Helpers/ShisaDaemon.app'
     extension = contents / 'Extensions/ShisaFS.appex'
     launcher = contents / 'Helpers/ShisaLauncher.app'
@@ -184,7 +193,7 @@ def validate(args):
     for bundle, bundle_id, required in profiles:
         profile = bundle / 'Contents/embedded.provisionprofile'
         if required:
-            check_profile(profile, team, bundle_id, identity)
+            check_profile(profile, team, bundle_id, certificate)
         elif profile.exists() or profile.is_symlink():
             raise ValueError(f'{bundle}: unexpected embedded provisioning profile')
         path = bundle / 'Contents/Info.plist'
@@ -206,7 +215,7 @@ def validate(args):
         'com.apple.security.app-sandbox': True,
     }
     components = [
-        (app, contents / 'MacOS/Shisa', '', app_entitlements),
+        (app, app_binary, '', app_entitlements),
         (daemon, daemon / 'Contents/MacOS/shisad', '.daemon', daemon_entitlements),
         (extension, extension / 'Contents/MacOS/ShisaFS', '.fs', fs_entitlements),
         (launcher, launcher / 'Contents/MacOS/ShisaLauncher', '.launcher', {}),
@@ -214,7 +223,7 @@ def validate(args):
         (verifier, verifier, '.verify-release', {}),
     ]
     for path, binary, suffix, entitlements in components:
-        check_signature(path, binary, f'{signer} and identifier "{identifier}{suffix}"', entitlements)
+        check_signature(path, binary, f'{signer} and identifier "{identifier}{suffix}"', entitlements, certificate)
 
     for arch in architectures(cli):
         info = run('/usr/bin/otool', '-arch', arch, '-P', cli).stdout
@@ -242,9 +251,9 @@ def validate(args):
             raise ValueError(f'{xpc_services}: unexpected Sparkle services')
     autoupdate = sparkle / 'Autoupdate'
     updater = sparkle / 'Updater.app'
-    check_signature(framework, sparkle / 'Sparkle', signer, {})
-    check_signature(autoupdate, autoupdate, signer, {})
-    check_signature(updater, updater / 'Contents/MacOS/Updater', signer, {})
+    check_signature(framework, sparkle / 'Sparkle', signer, {}, certificate)
+    check_signature(autoupdate, autoupdate, signer, {}, certificate)
+    check_signature(updater, updater / 'Contents/MacOS/Updater', signer, {}, certificate)
 
     info = read_plist(app_info.read_bytes(), app_info)
     for key in ('SURequireSignedFeed', 'SUVerifyUpdateBeforeExtraction', 'SUEnableAutomaticChecks'):
@@ -296,7 +305,7 @@ if __name__ == '__main__':
     parser.add_argument('flavor', choices=('debug', 'release'))
     parser.add_argument('team')
     parser.add_argument('bundle_id')
-    parser.add_argument('--identity')
+    parser.add_argument('--certificate-sha256')
     parser.add_argument('epoch')
     parser.add_argument('previous_epoch')
     parser.add_argument('--channel', choices=('', 'production', 'staging'), required=True)
