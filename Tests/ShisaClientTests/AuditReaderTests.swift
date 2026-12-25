@@ -87,6 +87,19 @@ import Testing
         #expect(follower.next().isEmpty)
     }
 
+    @Test func aFollowerReadsEventsWrittenBeforeAndBetweenRotations() throws {
+        let url = fixture.paths.auditLog
+        var follower = fixture.client(FakeDaemon()).followLog()
+        log.record(.volumeMount)
+        try FileManager.default.moveItem(at: url, to: AuditLog.generation(2, of: url))
+        log.record(.moduleTurnedOn)
+        try FileManager.default.moveItem(at: url, to: AuditLog.generation(1, of: url))
+        log.record(.openServed)
+
+        #expect(follower.next().map(\.event) == ["volume_mount", "module_turned_on", "open_served"])
+        #expect(follower.next().isEmpty)
+    }
+
     @Test(arguments: [(RuntimeCheck.Outcome.doNotMount, AuditResult.failed as AuditResult?), (.exit, .failed), (.warn, nil), (.pass, nil)])
     func aCheckThatKeepsTheVaultClosedIsAFailure(outcome: RuntimeCheck.Outcome, result: AuditResult?) {
         #expect(AuditEntry.result(of: .runtimeCheck, detail: nil, outcome: outcome.auditName) == result)

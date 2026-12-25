@@ -167,22 +167,59 @@ public struct AuditFollower: Sendable {
     /// The entries since the last call that the filter accepts. It does not wait.
     public mutating func next() -> [AuditEntry] {
         guard let next = FileVersion(url), next != version,
-              let current = try? FileIO.readFile(url, limit: Self.readLimit), next.isSameFile(as: FileVersion(url)) else { return [] }
-        if !next.isSameFile(as: version) || current.count < offset {
-            offset = 0
-            pending = Data()
+              let current = Self.read(url, version: next) else { return [] }
+        var entries: [AuditEntry] = []
+        if !next.isSameFile(as: version) {
+            guard let rotated = unreadRotations(), next.isSameFile(as: FileVersion(url)) else { return [] }
+            for file in rotated {
+                entries += newEntries(in: file)
+                resetPosition()
+            }
+            resetPosition()
+        } else if current.count < offset {
+            resetPosition()
         }
         version = next
-        guard current.count > offset else { return [] }
-        pending.append(current[offset...])
-        offset = current.count
+        entries += newEntries(in: current)
+        return entries.filter(filter.accepts)
+    }
+
+    private static func read(_ url: URL, version: FileVersion) -> Data? {
+        guard let data = try? FileIO.readFile(url, limit: readLimit), version.isSameFile(as: FileVersion(url)) else { return nil }
+        return data
+    }
+
+    private func unreadRotations() -> [Data]? {
+        guard let version else { return [] }
+        let rotations = (1..<AuditLog.defaultKeepFiles).compactMap { generation -> (URL, FileVersion)? in
+            let path = AuditLog.generation(generation, of: url)
+            return FileVersion(path).map { (path, $0) }
+        }
+        guard let previous = rotations.firstIndex(where: { $0.1.isSameFile(as: version) }) else { return [] }
+        var buffers: [Data] = []
+        for (path, stamp) in rotations[...previous].reversed() {
+            guard let data = Self.read(path, version: stamp) else { return nil }
+            buffers.append(data)
+        }
+        return buffers
+    }
+
+    private mutating func resetPosition() {
+        offset = 0
+        pending = Data()
+    }
+
+    private mutating func newEntries(in data: Data) -> [AuditEntry] {
+        guard data.count > offset else { return [] }
+        pending.append(data[offset...])
+        offset = data.count
         var entries: [AuditEntry] = []
         while let newline = pending.firstIndex(of: 0x0A) {
             let line = Data(pending[pending.startIndex..<newline])
             pending = Data(pending[(newline + 1)...])
             if !line.isEmpty { entries.append(AuditEntry(line: line)) }
         }
-        return entries.filter(filter.accepts)
+        return entries
     }
 }
 
