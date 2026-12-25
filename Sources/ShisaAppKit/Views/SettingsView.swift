@@ -43,17 +43,18 @@ struct UpdateChannelChoice: View {
                 }
             }
         } else {
-            HStack {
+            Picker("Select update channel", selection: Binding(
+                get: { status.installed.channel },
+                set: { channel in
+                    if channel != status.installed.channel { destination = channel }
+                }
+            )) {
                 ForEach(ReleaseChannel.allCases, id: \.self) { channel in
-                    Button(channel.name) { destination = channel }
-                        .disabled(channel == status.installed.channel || status.updateInProgress)
+                    Text(channel.name).tag(channel)
                 }
             }
-        }
-        if let error = model.channelError {
-            Text(error).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-        }
-        Color.clear.frame(height: 0)
+            .pickerStyle(.menu)
+            .disabled(status.updateInProgress)
             .confirmationDialog("Change the update channel?", isPresented: Binding(
                 get: { destination != nil }, set: { if !$0 { destination = nil } }
             ), titleVisibility: .visible, presenting: destination) { channel in
@@ -62,6 +63,10 @@ struct UpdateChannelChoice: View {
             } message: { channel in
                 Text("\(status.installed.channel.name) updates will pause. Shisa will check for a newer \(channel.rawValue) build.")
             }
+        }
+        if let error = model.channelError {
+            Text(error).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        }
     }
 
     private func reason(_ request: TrustStore.SwitchRequest) -> String {
