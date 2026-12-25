@@ -8,6 +8,14 @@ _(The Okinawa guardian lion-dog)_
 
 `shisa` makes it convenient to protect your sensitive credentials. It works at the file system level, so no additional integration is necessary.
 
+## Install Shisa
+
+**[<img src="assets/images/installer-package.svg" width="24" height="24" alt=""> Download the macOS installer](https://github.com/PseudoAICoder/shisa/releases/latest)**
+
+Under **Assets**, download the `.pkg` file. Open it to install Shisa. Shisa requires macOS 27 or later.
+
+## Use Shisa
+
 https://github.com/user-attachments/assets/d16c5512-97ac-41bc-864b-05031174e933
 
 ```
