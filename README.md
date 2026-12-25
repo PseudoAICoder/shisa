@@ -4,9 +4,11 @@ _Image credit: Nathaniel Huynh (IG: [@takeflight262](https://instagram.com/takef
 
 _(The Okinawa guardian lion-dog)_
 
-## What is shisa
+## What is Shisa?
 
 `shisa` makes it convenient to protect your sensitive credentials. It works at the file system level, so no additional integration is necessary.
+
+https://github.com/user-attachments/assets/d16c5512-97ac-41bc-864b-05031174e933
 
 ## Install Shisa
 
@@ -15,8 +17,6 @@ _(The Okinawa guardian lion-dog)_
 Under **Assets**, download the `.pkg` file. Open it to install Shisa. Shisa requires macOS 27 or later.
 
 ## Use Shisa
-
-https://github.com/user-attachments/assets/d16c5512-97ac-41bc-864b-05031174e933
 
 ```
 shisa protect production.env
