@@ -211,6 +211,32 @@ import Testing
 }
 
 @MainActor
+@Suite struct ChecksModelTests {
+    @Test func systemActivityRefreshesTheReportOncePerBatch() async {
+        let reads = Mutex(0)
+        let checks = ChecksModel {
+            let count = reads.withLock { count in
+                count += 1
+                return count
+            }
+            return DoctorReport(checks: [DoctorCheck(.mount, status: count == 1 ? .fail : .pass, detail: "test")])
+        }
+        func entry(_ event: AuditEvent) -> AuditEntry {
+            AuditEntry(line: Data("{\"event\":\"\(event.rawValue)\"}".utf8))
+        }
+
+        await checks.run()
+        #expect(checks.report?.checks.first?.status == .fail)
+        await checks.refresh(after: [entry(.openServed), entry(.approved)])
+        #expect(reads.withLock { $0 } == 1)
+
+        await checks.refresh(after: [entry(.volumeMount), entry(.moduleTurnedOn), entry(.openServed)])
+        #expect(reads.withLock { $0 } == 2)
+        #expect(checks.report?.checks.first?.status == .pass)
+    }
+}
+
+@MainActor
 @Suite struct ActivityModelTests {
     func write(_ lines: [String], to url: URL) throws {
         try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)

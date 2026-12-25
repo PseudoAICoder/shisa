@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 import ShisaCore
 
@@ -124,34 +125,101 @@ public struct AuditFilter: Equatable, Sendable {
 
 /// Reads the lines that the daemon adds to the audit log, also when the log rotates.
 public struct AuditFollower: Sendable {
+    private static let readLimit = 64 << 20
+
+    private struct FileVersion: Equatable, Sendable {
+        let device: dev_t
+        let inode: ino_t
+        let size: Int
+        let modifiedSeconds: Int
+        let modifiedNanoseconds: Int
+
+        init?(_ url: URL) {
+            var info = stat()
+            guard lstat(url.path(percentEncoded: false), &info) == 0, (info.st_mode & S_IFMT) == S_IFREG,
+                  (0...Int64(AuditFollower.readLimit)).contains(info.st_size) else { return nil }
+            device = info.st_dev
+            inode = info.st_ino
+            size = Int(info.st_size)
+            modifiedSeconds = info.st_mtimespec.tv_sec
+            modifiedNanoseconds = info.st_mtimespec.tv_nsec
+        }
+
+        func isSameFile(as other: FileVersion?) -> Bool {
+            device == other?.device && inode == other?.inode
+        }
+    }
+
     let url: URL
     let filter: AuditFilter
+    private var version: FileVersion?
     private var offset: Int
     private var pending = Data()
 
     init(url: URL, filter: AuditFilter) {
         self.url = url
         self.filter = filter
-        offset = (try? FileIO.readFile(url, limit: 64 << 20))?.count ?? 0
+        let version = FileVersion(url)
+        self.version = version
+        offset = version?.size ?? 0
     }
 
     /// The entries since the last call that the filter accepts. It does not wait.
     public mutating func next() -> [AuditEntry] {
-        guard let current = try? FileIO.readFile(url, limit: 64 << 20) else { return [] }
-        if current.count < offset {
-            offset = 0
-            pending = Data()
+        guard let next = FileVersion(url), next != version,
+              let current = Self.read(url, version: next) else { return [] }
+        var entries: [AuditEntry] = []
+        if !next.isSameFile(as: version) {
+            guard let rotated = unreadRotations(), next.isSameFile(as: FileVersion(url)) else { return [] }
+            for file in rotated {
+                entries += newEntries(in: file)
+                resetPosition()
+            }
+            resetPosition()
+        } else if current.count < offset {
+            resetPosition()
         }
-        guard current.count > offset else { return [] }
-        pending.append(current[offset...])
-        offset = current.count
+        version = next
+        entries += newEntries(in: current)
+        return entries.filter(filter.accepts)
+    }
+
+    private static func read(_ url: URL, version: FileVersion) -> Data? {
+        guard let data = try? FileIO.readFile(url, limit: readLimit), version.isSameFile(as: FileVersion(url)) else { return nil }
+        return data
+    }
+
+    private func unreadRotations() -> [Data]? {
+        guard let version else { return [] }
+        let rotations = (1..<AuditLog.defaultKeepFiles).compactMap { generation -> (URL, FileVersion)? in
+            let path = AuditLog.generation(generation, of: url)
+            return FileVersion(path).map { (path, $0) }
+        }
+        guard let previous = rotations.firstIndex(where: { $0.1.isSameFile(as: version) }) else { return [] }
+        var buffers: [Data] = []
+        for (path, stamp) in rotations[...previous].reversed() {
+            guard let data = Self.read(path, version: stamp) else { return nil }
+            buffers.append(data)
+        }
+        return buffers
+    }
+
+    private mutating func resetPosition() {
+        offset = 0
+        pending = Data()
+    }
+
+    private mutating func newEntries(in data: Data) -> [AuditEntry] {
+        guard data.count > offset else { return [] }
+        pending.append(data[offset...])
+        offset = data.count
         var entries: [AuditEntry] = []
         while let newline = pending.firstIndex(of: 0x0A) {
             let line = Data(pending[pending.startIndex..<newline])
             pending = Data(pending[(newline + 1)...])
             if !line.isEmpty { entries.append(AuditEntry(line: line)) }
         }
-        return entries.filter(filter.accepts)
+        return entries
     }
 }
 
