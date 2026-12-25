@@ -19,7 +19,7 @@ jobs:
     runs-on: xcode-27
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
       - name: Install XcodeGen
@@ -27,4 +27,4 @@ jobs:
       - name: Build the Debug app
         run: tools/build/compile.sh
       - name: Run Swift package tests
-        run: swift test
+        run: swift test --no-parallel
