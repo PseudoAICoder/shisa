@@ -31,7 +31,7 @@ extension Integration {
             #expect(add.status == 0, "\(add.stderr)")
             #expect(add.stdout.contains("links/service.json (1500 bytes) as file "), "\(add.stdout)")
             #expect(add.stdout.contains("The original was overwritten and removed."))
-            #expect(add.stdout.contains("rotating this credential"))
+            #expect(!add.stdout.contains("rotating this credential"))
             #expect(vault.isLink(file))
             #expect(vault.auditCount(.protect) == 1)
 

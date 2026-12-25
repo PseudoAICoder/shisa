@@ -16,7 +16,6 @@ public enum FileText {
         if file.kind != .new && !groups.isEmpty {
             lines.append("The groups of the file did not change. To put it in a group, run `shisa group add GROUP \(ShellText.pathWord(path) ?? "PATH")`.")
         }
-        lines.append("Old copies may still exist in backups; consider rotating this credential.")
         return lines
     }
 }

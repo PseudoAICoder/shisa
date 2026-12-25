@@ -46,9 +46,6 @@ public enum FolderText {
         lines.append("\(path) is now a watched folder: Shisa asks for approval before it protects a new file that appears in it. "
             + (ShellText.pathWord(path).map { "Stop with `shisa unprotect --dir \($0)`." } ?? "Stop with `shisa unprotect` and the folder path."))
         if let subfolders = subfoldersLine(report) { lines.append(subfolders) }
-        if !report.protected.isEmpty {
-            lines.append("Old copies may still exist in backups; consider rotating these credentials.")
-        }
         return lines
     }
 

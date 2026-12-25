@@ -157,7 +157,6 @@ import Testing
             "Left as plain files:",
             "  ~/.aws/big.bin: larger than 2 MB. Keep it out of the folder, or accept that it stays a plain file.",
             "~/.aws is now a watched folder: Shisa asks for approval before it protects a new file that appears in it. Stop with `shisa unprotect --dir ~/.aws`.",
-            "Old copies may still exist in backups; consider rotating these credentials.",
         ])
         let empty = FolderText.protectLines(FolderReport(folder: Self.aws, protected: [], skipped: []))
         #expect(empty.first == "No files in ~/.aws to protect yet." && empty.count == 2)
