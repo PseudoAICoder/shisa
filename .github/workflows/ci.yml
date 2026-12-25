@@ -1,0 +1,34 @@
+name: CI
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-and-test:
+    name: Build and test
+    runs-on: xcode-27
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Install XcodeGen
+        run: brew install xcodegen
+      - name: Build the Debug app
+        run: tools/build/compile.sh
+      - name: Run Swift package tests
+        env:
+          INSTALLER_RECOVERY_SUITE: '^ShisaCLITests[.]PkgStopTests/'
+        run: |
+          swift test --no-parallel --skip "$INSTALLER_RECOVERY_SUITE"
+          swift test --parallel --filter "$INSTALLER_RECOVERY_SUITE"
