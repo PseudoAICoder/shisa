@@ -74,6 +74,19 @@ import Testing
         #expect(follower.next().map(\.event) == ["daemon_start"])
     }
 
+    @Test func aFollowerStartsAtTheBeginningOfALargerReplacementLog() throws {
+        let url = fixture.paths.auditLog
+        var follower = fixture.client(FakeDaemon()).followLog()
+        let size = try Data(contentsOf: url).count
+        let previous = url.appendingPathExtension("previous")
+        try FileManager.default.moveItem(at: url, to: previous)
+        let entries = Data((#"{"event":"volume_mount"}"# + "\n" + String(repeating: "\n", count: size)).utf8)
+        try entries.write(to: url)
+
+        #expect(follower.next().map(\.event) == ["volume_mount"])
+        #expect(follower.next().isEmpty)
+    }
+
     @Test(arguments: [(RuntimeCheck.Outcome.doNotMount, AuditResult.failed as AuditResult?), (.exit, .failed), (.warn, nil), (.pass, nil)])
     func aCheckThatKeepsTheVaultClosedIsAFailure(outcome: RuntimeCheck.Outcome, result: AuditResult?) {
         #expect(AuditEntry.result(of: .runtimeCheck, detail: nil, outcome: outcome.auditName) == result)

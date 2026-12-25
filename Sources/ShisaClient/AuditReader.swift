@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 import ShisaCore
 
@@ -124,24 +125,54 @@ public struct AuditFilter: Equatable, Sendable {
 
 /// Reads the lines that the daemon adds to the audit log, also when the log rotates.
 public struct AuditFollower: Sendable {
+    private static let readLimit = 64 << 20
+
+    private struct FileVersion: Equatable, Sendable {
+        let device: dev_t
+        let inode: ino_t
+        let size: Int
+        let modifiedSeconds: Int
+        let modifiedNanoseconds: Int
+
+        init?(_ url: URL) {
+            var info = stat()
+            guard lstat(url.path(percentEncoded: false), &info) == 0, (info.st_mode & S_IFMT) == S_IFREG,
+                  (0...Int64(AuditFollower.readLimit)).contains(info.st_size) else { return nil }
+            device = info.st_dev
+            inode = info.st_ino
+            size = Int(info.st_size)
+            modifiedSeconds = info.st_mtimespec.tv_sec
+            modifiedNanoseconds = info.st_mtimespec.tv_nsec
+        }
+
+        func isSameFile(as other: FileVersion?) -> Bool {
+            device == other?.device && inode == other?.inode
+        }
+    }
+
     let url: URL
     let filter: AuditFilter
+    private var version: FileVersion?
     private var offset: Int
     private var pending = Data()
 
     init(url: URL, filter: AuditFilter) {
         self.url = url
         self.filter = filter
-        offset = (try? FileIO.readFile(url, limit: 64 << 20))?.count ?? 0
+        let version = FileVersion(url)
+        self.version = version
+        offset = version?.size ?? 0
     }
 
     /// The entries since the last call that the filter accepts. It does not wait.
     public mutating func next() -> [AuditEntry] {
-        guard let current = try? FileIO.readFile(url, limit: 64 << 20) else { return [] }
-        if current.count < offset {
+        guard let next = FileVersion(url), next != version,
+              let current = try? FileIO.readFile(url, limit: Self.readLimit), next.isSameFile(as: FileVersion(url)) else { return [] }
+        if !next.isSameFile(as: version) || current.count < offset {
             offset = 0
             pending = Data()
         }
+        version = next
         guard current.count > offset else { return [] }
         pending.append(current[offset...])
         offset = current.count

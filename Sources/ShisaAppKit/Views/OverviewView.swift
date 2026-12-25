@@ -20,8 +20,8 @@ struct OverviewView: View {
             .task {
                 core.updates.refresh()
                 await core.model.refresh()
-                if core.checks.report == nil { await core.checks.run() }
             }
+            .task { await core.checks.watchSystemActivity(in: core.model.client) }
             .onChange(of: core.highlightedCheck, initial: true) { show(scroll) }
             .onChange(of: core.checks.report) { show(scroll) }
         }
