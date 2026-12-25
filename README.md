@@ -12,9 +12,9 @@ https://github.com/user-attachments/assets/d16c5512-97ac-41bc-864b-05031174e933
 
 ## Install Shisa
 
-**[<img src="assets/images/installer-package.svg" width="24" height="24" alt=""> Download the macOS installer](https://github.com/PseudoAICoder/shisa/releases/latest)**
+**[<img src="assets/images/installer-package.svg" width="24" height="24" alt=""> Download the macOS installer](https://github.com/PseudoAICoder/shisa/releases/latest)** (requires macOS 27 or later)
 
-Under **Assets**, download the `.pkg` file. Open it to install Shisa. Shisa requires macOS 27 or later.
+Under **Assets**, download the `.pkg` file. Open it to install Shisa.
 
 ## Use Shisa
 
