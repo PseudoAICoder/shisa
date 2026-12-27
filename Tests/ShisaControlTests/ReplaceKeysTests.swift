@@ -35,7 +35,7 @@ private final class ServedVault {
         self.signal = signal
         handler = ControlHandler(
             paths: paths, store: store, volume: VaultVolume(paths: paths, catalog: VaultCatalog(), grants: grants, gate: gate), grants: grants,
-            gate: gate, unlocker: unlocker, audit: audit, config: Config(), mounted: { true }, reload: {}, initializer: initializer,
+            gate: gate, unlocker: unlocker, audit: audit, config: Config(), mounted: { true }, initializer: initializer,
             vaultClosed: front.vaultChanged, vaultReplaced: { signal.count.withLock { $0 += 1 } }
         )
         front.replace(handler)
@@ -250,7 +250,7 @@ private final class ServedVault {
     @Test func statusGivesTheHoldReasons() throws {
         let rig = try ControlRig()
         let handler = ControlHandler(paths: rig.paths, store: rig.store, volume: rig.volume, grants: rig.grants, gate: rig.gate, unlocker: rig.unlocker,
-                                     audit: rig.audit, config: Config(), mounted: { true }, reload: {}, holdReasons: { ["a test reason"] })
+                                     audit: rig.audit, config: Config(), mounted: { true }, holdReasons: { ["a test reason"] })
         for (handler, reasons) in [(handler, ["a test reason"]), (rig.handler, [])] {
             let peer = FakePeer()
             handler.handle(.status, peer: peer)

@@ -4,7 +4,7 @@ import Testing
 
 @Suite struct CallerRoleTests {
     static let appRequests: Set<ControlOperation> = [
-        .status, .list, .groupList, .subscribe, .shown, .lock, .initialize, .protect, .protectFolder, .update, .unprotect, .delete,
+        .status, .list, .groupList, .subscribe, .shown, .lock, .reload, .initialize, .protect, .protectFolder, .update, .unprotect, .delete,
         .undelete, .purge, .purgeVersions, .approve, .groupAdd, .groupRemove, .groupDelete, .groupSet,
     ]
 
@@ -12,10 +12,6 @@ import Testing
         #expect(CallerRole.cli.allows(operation) == (operation != .shown))
         #expect(CallerRole.app.allows(operation) == Self.appRequests.contains(operation))
         #expect(!CallerRole.fileSystem.allows(operation))
-    }
-
-    @Test func theAppNeverLeasesOrReloads() {
-        #expect(!CallerRole.app.allows(.lease) && !CallerRole.app.allows(.reload))
     }
 
     @Test func eachRequestHasTheOperationOfItsWireName() throws {

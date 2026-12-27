@@ -83,9 +83,10 @@ private let opened = EventDraft.vaultOpened(.start)
     @Test func aDeniedRequestIsReportedAndTheConnectionStays() throws {
         let fixture = ListenerFixture()
         let client = try fixture.connect(role: .app)
-        #expect(isErrorCode(try client.call(.reload, timeout: 5), .denied))
+        let lease = ControlRequest.lease(selection: FileSelection(all: true), seconds: nil, endOnLock: false, command: ["x"])
+        #expect(isErrorCode(try client.call(lease, timeout: 5), .denied))
         #expect(try client.call(.lock, timeout: 5) == .ok)
-        #expect(fixture.reports.all.contains("refused reload from the role app"))
+        #expect(fixture.reports.all.contains("refused lease from the role app"))
     }
 
     @Test func anUnsupportedVersionGetsOnlyTheRangeThenClosure() throws {
@@ -156,7 +157,8 @@ private let opened = EventDraft.vaultOpened(.start)
         for (role, requirements) in [(CallerRole.app, [(CallerRole.cli, other), (.app, own)]), (.cli, [(.cli, own), (.app, other)])] {
             let fixture = ListenerFixture(admission: CallerAdmission(peerCheck: .off, roles: requirements))
             let client = try fixture.connect()
-            #expect(isErrorCode(try client.call(.reload, timeout: 5), .denied) == (role == .app), "the name in hello does not count")
+            let lease = ControlRequest.lease(selection: FileSelection(all: true), seconds: nil, endOnLock: false, command: ["x"])
+            #expect(isErrorCode(try client.call(lease, timeout: 5), .denied) == (role == .app), "the name in hello does not count")
         }
         let nobody = ListenerFixture(admission: CallerAdmission(peerCheck: .off, roles: [(.cli, other)]))
         #expect(throws: XPCControlClientError.self) { try nobody.connect() }

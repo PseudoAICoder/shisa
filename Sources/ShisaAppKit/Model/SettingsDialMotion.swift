@@ -1,0 +1,82 @@
+import Foundation
+
+struct SettingsDialMotion {
+    private static let pointsPerSecond = 6.0
+    private static let frameInterval = 1.0 / 60
+    private static let minimumCoastingSpeed = 48.0
+    private static let maximumCoastingSpeed = 25_000.0
+    private static let dragReleaseLimit = 0.08
+    private static let braking = 7.0
+
+    private(set) var remainder = 0.0
+    private(set) var isCoasting = false
+    private var velocity = 0.0
+    private var lastDragTime: TimeInterval?
+    private var lastScrollTime: TimeInterval?
+
+    mutating func drag(_ delta: Double, at time: TimeInterval, seconds: Int, maximum: Int) -> Int {
+        let elapsed = Self.elapsed(since: lastDragTime, at: time)
+        let movement = Self.movement(delta, elapsed: elapsed, maximum: maximum)
+        let speed = min(max(movement / elapsed, -Self.maximumCoastingSpeed), Self.maximumCoastingSpeed)
+        velocity = velocity.sign == speed.sign ? velocity * 0.3 + speed * 0.7 : speed
+        lastDragTime = time
+        return move(movement, seconds: seconds, maximum: maximum)
+    }
+
+    mutating func scroll(_ delta: Double, at time: TimeInterval, seconds: Int, maximum: Int) -> Int {
+        let elapsed = Self.elapsed(since: lastScrollTime, at: time)
+        lastScrollTime = time
+        return move(Self.movement(delta, elapsed: elapsed, maximum: maximum), seconds: seconds, maximum: maximum)
+    }
+
+    mutating func release(at time: TimeInterval) {
+        guard let lastDragTime, time >= lastDragTime, time - lastDragTime < Self.dragReleaseLimit,
+              abs(velocity) >= Self.minimumCoastingSpeed else {
+            self = Self()
+            return
+        }
+        velocity = min(max(velocity, -Self.maximumCoastingSpeed), Self.maximumCoastingSpeed)
+        isCoasting = true
+    }
+
+    mutating func coast(for elapsed: TimeInterval, seconds: Int, maximum: Int) -> Int {
+        guard isCoasting, elapsed.isFinite, elapsed > 0 else { return seconds }
+        let decay = exp(-Self.braking * elapsed)
+        let movement = velocity * (1 - decay) / Self.braking
+        velocity *= decay
+        let next = move(movement, seconds: seconds, maximum: maximum)
+        if abs(velocity) < 1 { self = Self() }
+        return next
+    }
+
+    private static func elapsed(since previous: TimeInterval?, at time: TimeInterval) -> TimeInterval {
+        guard let previous, time >= previous, time - previous < dragReleaseLimit else { return frameInterval }
+        return max(time - previous, 1.0 / 1000)
+    }
+
+    private static func movement(_ delta: Double, elapsed: TimeInterval, maximum: Int) -> Double {
+        guard delta.isFinite else { return 0 }
+        let distance = min(max(delta, -240), 240)
+        let pointsPerFrame = abs(distance) * frameInterval / elapsed
+        let speed = min(max((pointsPerFrame - 2) / 24, 0), 1)
+        let acceleration = Double(min(maximum / 60, 3600)) * speed * speed
+        return distance * (1 + acceleration) / pointsPerSecond
+    }
+
+    private mutating func move(_ movement: Double, seconds: Int, maximum: Int) -> Int {
+        let total = remainder + movement
+        let rounded = total.rounded()
+        let distance = abs(total - rounded) < 1e-9 ? rounded : total
+        if distance < 0, distance <= -Double(seconds - 1) {
+            self = Self()
+            return 1
+        }
+        if distance > 0, distance >= Double(maximum - seconds) {
+            self = Self()
+            return maximum
+        }
+        let whole = Int(distance.rounded(.towardZero))
+        remainder = distance - Double(whole)
+        return seconds + whole
+    }
+}

@@ -37,7 +37,7 @@ package final class ControlHandler: ControlRequestHandling {
     let audit: AuditLog
     private let mounted: @Sendable () -> Bool
     private let fileSystemOff: @Sendable () -> Bool
-    private let reloadAction: @Sendable () -> Void
+    private let log: @Sendable (String) -> Void
     private let checks: @Sendable () -> [CheckResult]
     private let moduleCopyCheck: (@Sendable () -> RuntimeCheck)?
     private let holdReasons: @Sendable () -> [String]
@@ -64,7 +64,7 @@ package final class ControlHandler: ControlRequestHandling {
         config: Config,
         mounted: @escaping @Sendable () -> Bool,
         fileSystemOff: @escaping @Sendable () -> Bool = { false },
-        reload: @escaping @Sendable () -> Void,
+        log: @escaping @Sendable (String) -> Void = { _ in },
         checks: @escaping @Sendable () -> [CheckResult] = { [] },
         moduleCopyCheck: (@Sendable () -> RuntimeCheck)? = nil,
         holdReasons: @escaping @Sendable () -> [String] = { [] },
@@ -84,7 +84,7 @@ package final class ControlHandler: ControlRequestHandling {
         self.config = Mutex(config)
         self.mounted = mounted
         self.fileSystemOff = fileSystemOff
-        self.reloadAction = reload
+        self.log = log
         self.checks = checks
         self.moduleCopyCheck = moduleCopyCheck
         self.holdReasons = holdReasons
@@ -93,8 +93,23 @@ package final class ControlHandler: ControlRequestHandling {
         self.vaultReplaced = vaultReplaced
     }
 
-    package func updateConfig(_ newConfig: Config) {
-        config.withLock { $0 = newConfig }
+    package var linkCheckSeconds: Int { config.withLock(\.linkCheckSeconds) }
+
+    package func reload() throws {
+        mutation.lock()
+        defer { mutation.unlock() }
+
+        do {
+            let newConfig = try Config.load(from: paths.configFile)
+            try refreshCatalog()
+            gate.updateSettings(GateSettings(config: newConfig))
+            grants.setCoolOffSeconds(newConfig.denyCooloffSeconds)
+            config.withLock { $0 = newConfig }
+            log("reloaded settings and file list")
+        } catch {
+            log("reload failed, keeping the previous settings: \(error)")
+            throw ControlFailure(.failure, "Shisa could not reload its settings.")
+        }
     }
 
     /// Calls `action` after a watched folder is added or removed.
@@ -157,8 +172,10 @@ package final class ControlHandler: ControlRequestHandling {
             audit.record(.lock, ["grants": .number(Double(ended.count))])
             peer.send(.ok)
         case .reload:
-            reloadAction()
-            peer.send(.ok)
+            peer.send(respond {
+                try reload()
+                return .ok
+            })
         case .initialize(let replaceKeys):
             peer.send(respond { try initialize(replaceKeys: replaceKeys, peer: peer) })
             if store.database.isClosed { vaultReplaced() }

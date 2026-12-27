@@ -53,6 +53,7 @@ public final class AppCore {
     public let activity: ActivityModel
     public let files: FilesModel
     public let uninstall: UninstallModel
+    let settings: SettingsModel
     public let version: AppVersion
     public var part: WindowPart = .overview
     /// The check that the user came for, from a notification.
@@ -73,6 +74,7 @@ public final class AppCore {
         self.uninstall = uninstall
         self.version = version
         self.platform = platform
+        settings = SettingsModel(client: client, preferences: preferences)
         let actions = ActionRunner(finished: { await model.refresh() })
         self.actions = actions
         files = FilesModel(model: model, actions: actions, platform: platform)
@@ -84,7 +86,7 @@ public final class AppCore {
     /// False while this copy of the app has the recovery key, runs an action or shows an uninstall that started. Another copy
     /// must not take its place then.
     public var canGiveItsPlace: Bool {
-        !setup.keyFlow.holdsKey && !actions.isBusy && uninstall.phase == .explain
+        !setup.keyFlow.holdsKey && !actions.isBusy && !settings.isBusy && uninstall.phase == .explain
     }
 
     /// Reads the state again. The facts of the setup can need a test mount or the checks, so only an open assistant reads them.

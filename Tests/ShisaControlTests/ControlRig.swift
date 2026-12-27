@@ -164,7 +164,7 @@ final class ControlRig: Sendable {
         let flag = mounted
         handler = ControlHandler(
             paths: paths, store: store, volume: volume, grants: grants, gate: gate, unlocker: unlocker,
-            audit: audit, config: config, mounted: { flag.value }, reload: {},
+            audit: audit, config: config, mounted: { flag.value },
             trash: TrashLocator(roots: [root.appending(path: ".Trash").path(percentEncoded: false)])
         )
     }

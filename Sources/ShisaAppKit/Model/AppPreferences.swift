@@ -19,6 +19,7 @@ public final class AppPreferences {
         case showsMenuBarIcon = "ShowsMenuBarIcon"
         case eventCursor = "EventCursorV6"
         case lastUpdateResult = "LastUpdateResult"
+        case vaultSettingsNeedApply = "VaultSettingsNeedApply"
     }
 
     private let defaults: UserDefaults
@@ -55,6 +56,11 @@ public final class AppPreferences {
 
     public func saveLastEvent(_ id: Int, for installation: UUID) {
         defaults.set(["installation": installation.uuidString, "id": id], forKey: Key.eventCursor.rawValue)
+    }
+
+    var vaultSettingsNeedApply: Bool {
+        get { defaults.bool(forKey: Key.vaultSettingsNeedApply.rawValue) }
+        set { defaults.set(newValue, forKey: Key.vaultSettingsNeedApply.rawValue) }
     }
 
     public var lastUpdateResult: String? {
