@@ -37,7 +37,7 @@ enum SettingsDuration: CaseIterable {
 
     func timeBreakdown(_ text: String) -> String? {
         guard self == .maxApprove || self == .maxLease, let value = seconds(text) else { return nil }
-        return "\(value / 3600) h \(value / 60 % 60) m \(value % 60) s"
+        return "\(value / 3600)h \(value / 60 % 60)m \(value % 60)s"
     }
 
     func seconds(_ text: String) -> Int? {

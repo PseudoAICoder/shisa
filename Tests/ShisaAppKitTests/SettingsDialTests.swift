@@ -32,9 +32,9 @@ import Testing
 
     @Test func accessTimesIncludeHoursMinutesAndSeconds() {
         for setting in [SettingsDuration.maxApprove, .maxLease] {
-            #expect(setting.timeBreakdown("28800") == "8 h 0 m 0 s")
-            #expect(setting.timeBreakdown("3661") == "1 h 1 m 1 s")
-            #expect(setting.timeBreakdown("86400") == "24 h 0 m 0 s")
+            #expect(setting.timeBreakdown("28800") == "8h 0m 0s")
+            #expect(setting.timeBreakdown("3661") == "1h 1m 1s")
+            #expect(setting.timeBreakdown("86400") == "24h 0m 0s")
             #expect(setting.timeBreakdown("86401") == nil)
         }
         #expect(SettingsDuration.window.timeBreakdown("60") == nil)
