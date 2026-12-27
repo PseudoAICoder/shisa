@@ -89,7 +89,7 @@ private struct ApprovalSection: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            HStack {
+            HStack(spacing: 10) {
                 Text(verbatim: section.title)
                 Spacer(minLength: 8)
                     .overlay(alignment: .trailing) {
