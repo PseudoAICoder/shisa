@@ -885,7 +885,8 @@ package final class ControlHandler: ControlRequestHandling {
             guard requested > 0 else { throw ControlFailure(.usage, "the duration must be positive") }
             let lifetime = min(requested, settings.maxLeaseSeconds)
             let expansion = expand(targets)
-            let session = try requireApproval(targets, companions: expansion, reason: .run(commandLine: command), seconds: lifetime,
+            let session = try requireApproval(targets, companions: expansion, reason: .run(commandLine: command, endOnLock: endOnLock),
+                                              seconds: lifetime,
                                               source: "run", peer: peer)
             let decrypted = try decryptAll(session, Unlocking.all(targets, expansion), source: "run")
             let cap = Date().addingTimeInterval(TimeInterval(lifetime))

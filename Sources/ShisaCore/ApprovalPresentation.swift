@@ -52,9 +52,12 @@ public struct ApprovalPresentation: Sendable {
         case .approve:
             self = presentation("Unlock \(accessCount)?", "This approval allows access for up to \(duration).",
                                 warning: accessWarning, sections: requestedFiles)
-        case .run(let commandLine):
+        case .run(let commandLine, let endOnLock):
+            let lockPolicy = endOnLock == true
+                ? "Access ends if the screen locks, the Mac sleeps, or you switch users."
+                : "Access continues if the screen locks, the Mac sleeps, or you switch users."
             self = presentation("Unlock \(accessCount) for a command?",
-                                "Access lasts until the command ends, for up to \(duration).",
+                                "Access lasts until the command ends, for up to \(duration). " + lockPolicy,
                                 warning: accessWarning,
                                 sections: Self.section("Command", [PromptText.commandName(commandLine)]) + requestedFiles)
         case .unprotect:

@@ -14,7 +14,7 @@ public enum PromptText {
             return "unlock \(subject) for \(duration(seconds: request.requestedSeconds))"
         case .unprotect:
             return "unprotect \(pathOrCount(request.files))"
-        case .run(let commandLine):
+        case .run(let commandLine, _):
             return "unlock \(fileCount(request.files, adding: request.companions)) for \(commandName(commandLine))"
         case .update:
             return "replace the protected content of \(firstPath(request.files))"

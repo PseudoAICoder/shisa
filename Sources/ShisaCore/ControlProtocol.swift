@@ -618,7 +618,7 @@ public enum Reason: Codable, Equatable, Sendable {
     case open
     case approve
     case unprotect
-    case run(commandLine: [String])
+    case run(commandLine: [String], endOnLock: Bool? = nil)
     case update
     /// Make plain files the new content of protected files. `revived` are the IDs of the deleted files among them: they
     /// become active again and go back in their groups.

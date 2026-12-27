@@ -35,6 +35,13 @@ struct ApprovalPresentationTests {
         }
     }
 
+    @Test(arguments: [true, false])
+    func commandShowsLockPolicy(_ endOnLock: Bool) {
+        let dialog = presentation(.run(commandLine: ["aws"], endOnLock: endOnLock))
+        let policy = endOnLock ? "Access ends" : "Access continues"
+        #expect(dialog.detail.contains("\(policy) if the screen locks, the Mac sleeps, or you switch users."))
+    }
+
     @Test func accessKeepsFullPathsAndCleansUntrustedValues() {
         let basename = String(repeating: "credential", count: 16)
         let file = FileRef(id: "a", path: "~/\(basename)\n\u{202E}\u{2028}")

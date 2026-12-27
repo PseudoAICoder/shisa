@@ -291,6 +291,7 @@ import Testing
         #expect(infos.count == 1)
         #expect(infos[0].source == .run)
         #expect(infos[0].leaseID != nil)
+        #expect(rig.lastRequest?.reason == .run(commandLine: ["sh", "-c", "cat"], endOnLock: false))
         #expect(rig.liveContent(entry) == content)
         #expect(!finished.withLock { $0 })
 
@@ -343,6 +344,7 @@ import Testing
         }
         thread.start()
         #expect(peer.waitForResponses(1))
+        #expect(rig.lastRequest?.reason == .run(commandLine: ["x"], endOnLock: true))
         SessionEventHandler(grants: rig.grants, audit: nil) { _ in nil }.handle(event)
         #expect(peer.waitForResponses(2))
         #expect(peer.sent.last == .leaseEnded(reason: try #require(GrantEndReason(rawValue: event.rawValue))))

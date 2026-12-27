@@ -91,7 +91,16 @@ private struct ApprovalSection: View {
         VStack(alignment: .leading, spacing: 0) {
             HStack {
                 Text(verbatim: section.title)
-                Spacer()
+                Spacer(minLength: 8)
+                    .overlay(alignment: .trailing) {
+                        if section.rows.count > visibleRows && hasMoreBelow {
+                            Label("Scroll to view more", systemImage: "chevron.down")
+                                .font(.caption.weight(.medium))
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                                .allowsHitTesting(false)
+                        }
+                    }
                 if section.rows.count > 1 {
                     Text(verbatim: String(section.rows.count)).foregroundStyle(.secondary)
                 }
@@ -108,17 +117,6 @@ private struct ApprovalSection: View {
                     geometry.visibleRect.maxY < geometry.contentSize.height - 0.5
                 } action: { _, moreBelow in
                     hasMoreBelow = moreBelow
-                }
-                .overlay(alignment: .bottomLeading) {
-                    if hasMoreBelow {
-                        Label("Scroll to view more", systemImage: "chevron.down")
-                            .font(.caption.weight(.medium))
-                            .padding(.horizontal, 10).padding(.vertical, 4)
-                            .background(.regularMaterial, in: Capsule())
-                            .shadow(color: .black.opacity(0.14), radius: 3, y: 1)
-                            .padding(.leading, 8).padding(.bottom, 4)
-                            .allowsHitTesting(false)
-                    }
                 }
             } else {
                 rows
