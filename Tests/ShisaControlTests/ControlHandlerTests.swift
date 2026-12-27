@@ -376,18 +376,20 @@ import Testing
         #expect(rig.grants.liveGrants().isEmpty)
     }
 
-    @Test func reloadCallsTheDaemonsReload() async throws {
-        let reloaded = Mutex(0)
+    @Test func reloadAppliesSettingsBeforeReplyAndKeepsThemAfterAnInvalidEdit() async throws {
         let rig = try ControlRig()
-        let handler = ControlHandler(
-            paths: rig.paths, store: rig.store,
-            volume: rig.volume, grants: rig.grants, gate: rig.gate, unlocker: rig.unlocker, audit: rig.audit, config: Config(),
-            mounted: { true }, reload: { reloaded.withLock { $0 += 1 } }
-        )
-        let peer = FakePeer()
-        handler.handle(.reload, peer: peer)
-        #expect(peer.sent == [.ok])
-        #expect(reloaded.withLock { $0 } == 1)
+        let config = Config(gateMode: .retry, windowSeconds: 120, holdSeconds: 5, openQueueSeconds: 40,
+                            denyCooloffSeconds: 8, maxApproveSeconds: 55, maxLeaseSeconds: 70, linkCheckSeconds: 12)
+        try config.save(to: rig.paths.configFile)
+
+        #expect(await rig.call(.reload) == .ok)
+        #expect(rig.gate.settings == GateSettings(config: config))
+        #expect(rig.handler.linkCheckSeconds == 12)
+
+        try FileIO.atomicWrite(Data(#"{"window_seconds":"invalid"}"#.utf8), to: rig.paths.configFile)
+        #expect(await rig.call(.reload) == .error(code: .failure, message: "Shisa could not reload its settings."))
+        #expect(rig.gate.settings == GateSettings(config: config))
+        #expect(rig.handler.linkCheckSeconds == 12)
     }
 
     @Test func noGrantOrPlaintextExistsWithoutAnApproval() async throws {

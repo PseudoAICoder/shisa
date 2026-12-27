@@ -111,7 +111,7 @@ func emptyVault(_ paths: VaultPaths) throws -> ControlHandler {
     let volume = VaultVolume(paths: paths, catalog: VaultCatalog(), grants: grants, gate: gate)
     return ControlHandler(paths: paths, store: VaultStore(paths: paths, database: database), volume: volume, grants: grants,
                           gate: gate, unlocker: NoApproval(), audit: audit, config: Config(), mounted: { false },
-                          fileSystemOff: { true }, reload: {})
+                          fileSystemOff: { true })
 }
 
 func run(_ args: [String]) throws {

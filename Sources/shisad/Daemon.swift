@@ -212,7 +212,6 @@ final class Running: Sendable {
     let sessionEvents: SessionEventHandler
     let linkEventWatcher: LinkEventWatcher
     let folderWatcher: FolderWatcher
-    let linkCheckSeconds: Mutex<Int>
     let secondsSinceLinkCheck = Mutex(Int.max)
     let moduleService: ModuleService
     let moduleChannel: ModuleChannel
@@ -279,7 +278,6 @@ final class Running: Sendable {
         sessionEvents = SessionEventHandler(grants: grants, audit: audit) { id in
             volume.catalog.displayPath(fileID: id)
         }
-        linkCheckSeconds = Mutex(config.linkCheckSeconds)
         let mountedPath = mountPath
         let moduleCopies = ModuleCopyGuard()
         let supervisor = MountSupervisor(
@@ -294,7 +292,7 @@ final class Running: Sendable {
         controlHandler = ControlHandler(
             paths: paths, store: store, volume: volume, grants: grants, gate: gate, unlocker: unlocker,
             audit: audit, config: config, mounted: { MountTable.isMounted(mountedPath) },
-            fileSystemOff: { supervisor.isModuleOff }, reload: { kill(getpid(), SIGHUP) },
+            fileSystemOff: { supervisor.isModuleOff }, log: { daemonLog($0) },
             checks: { [checks = context.handler.checks] in checks }, moduleCopyCheck: { moduleCopies.statusCheck },
             initializer: VaultInitializer(paths: paths, factory: DeviceKeyFactories.current(environment: environment)),
             vaultClosed: context.handler.vaultChanged, vaultReplaced: { end.end(.vaultReplaced) }
@@ -347,7 +345,7 @@ final class Running: Sendable {
         for handled in [SIGHUP, SIGTERM, SIGINT] { signal(handled, SIG_IGN) }
         let queue = DispatchQueue(label: "shisad.control")
         var sources: [any DispatchSourceProtocol] = []
-        sources.append(signalSource(SIGHUP, queue: queue) { [self] in reload() })
+        sources.append(signalSource(SIGHUP, queue: queue) { [controlHandler] in try? controlHandler.reload() })
         for stop in [SIGTERM, SIGINT] {
             sources.append(signalSource(stop, queue: queue) { [self] in stopServing() })
         }
@@ -439,30 +437,12 @@ final class Running: Sendable {
         }
     }
 
-    func reload() {
-        do {
-            let config = try Config.load(from: paths.configFile)
-            gate.updateSettings(GateSettings(config: config))
-            controlHandler.updateConfig(config)
-            linkCheckSeconds.withLock { $0 = config.linkCheckSeconds }
-            grants.setCoolOffSeconds(config.denyCooloffSeconds)
-            let catalog = try store.database.catalog()
-            for id in volume.replaceCatalog(catalog) {
-                for ended in grants.end(id, reason: .deleted) { recordEnd(ended) }
-            }
-            daemonLog("reloaded: gate mode \(config.gateMode.rawValue), window \(config.windowSeconds) s, "
-                + "queue \(config.openQueueSeconds) s, Touch ID \(config.holdSeconds) s, \(catalog.files.count) files")
-        } catch {
-            daemonLog("reload failed, keeping the previous settings: \(error)")
-        }
-    }
-
     func recordEnd(_ ended: EndedGrant) {
         audit.record(.grantEnd, file: volume.catalog.displayPath(fileID: ended.fileID), ["reason": .string(ended.reason.rawValue), "source": .string(ended.source.rawValue)])
     }
 
     private func dueForLinkCheck() -> Bool {
-        let interval = linkCheckSeconds.withLock { $0 }
+        let interval = controlHandler.linkCheckSeconds
         return secondsSinceLinkCheck.withLock { elapsed in
             elapsed = elapsed == Int.max ? interval : elapsed + 1
             guard elapsed >= interval else { return false }

@@ -114,10 +114,10 @@ extension VaultClient {
         }
     }
 
-    public func reload() throws -> ActionResult<Void> {
+    public func reload(timeout: TimeInterval? = nil) throws -> ActionResult<Void> {
         try withConnection { client in
-            guard case .ok = try client.call(.reload) else { throw Self.unexpected("reload") }
-            return ActionResult((), lines: ["Reload requested."])
+            guard case .ok = try client.call(.reload, timeout: timeout) else { throw Self.unexpected("reload") }
+            return ActionResult((), lines: ["Settings and file list reloaded."])
         }
     }
 }

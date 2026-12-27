@@ -12,9 +12,11 @@ struct SettingsView: View {
             if let status = core.updates.channels {
                 Section("Update channel") { UpdateChannelChoice(model: core.updates, status: status) }
             }
+            VaultSettingsView(model: core.settings)
             Section("Shisa app") {
                 LabeledContent {
                     Button("Quit Shisa") { core.platform.quit() }
+                        .disabled(core.settings.isBusy)
                 } label: {
                     Text("Quit the app")
                     Text("Your files stay protected. The app starts again at the next login, or when it must tell you something.")

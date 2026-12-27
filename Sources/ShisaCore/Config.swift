@@ -8,17 +8,21 @@ public enum GateMode: String, Codable, Sendable {
 
 /// `config.json`. Every key is optional; out-of-range values are clamped and unknown keys ignored.
 public struct Config: Codable, Equatable, Sendable {
+    private static let fileSizeLimit = 1 << 20
+    public static let maxDenyCooloffSeconds = 900
     public static let maxWindowSeconds = 900
     public static let maxCapSeconds = 86_400
     public static let maxLinkCheckSeconds = 3600
-    public static let maxHoldSeconds = 15
-    public static let maxOpenQueueSeconds = 60
+    public static let maxHoldSeconds = 30
+    public static let maxOpenQueueSeconds = 120
 
     public var gateMode: GateMode
     public var windowSeconds: Int
     public var holdSeconds: Int
     public var openQueueSeconds: Int
-    public var denyCooloffSeconds: Int
+    public var denyCooloffSeconds: Int {
+        didSet { denyCooloffSeconds = Self.clamp(denyCooloffSeconds, upTo: Self.maxDenyCooloffSeconds) }
+    }
     public var maxApproveSeconds: Int
     public var maxLeaseSeconds: Int
     public var linkCheckSeconds: Int
@@ -27,7 +31,7 @@ public struct Config: Codable, Equatable, Sendable {
         gateMode: GateMode = .hold,
         windowSeconds: Int = 60,
         holdSeconds: Int = 15,
-        openQueueSeconds: Int = maxOpenQueueSeconds,
+        openQueueSeconds: Int = 60,
         denyCooloffSeconds: Int = 30,
         maxApproveSeconds: Int = 28_800,
         maxLeaseSeconds: Int = 28_800,
@@ -37,7 +41,7 @@ public struct Config: Codable, Equatable, Sendable {
         self.windowSeconds = Self.clamp(windowSeconds, upTo: Self.maxWindowSeconds)
         self.holdSeconds = Self.clamp(holdSeconds, upTo: Self.maxHoldSeconds)
         self.openQueueSeconds = Self.clamp(openQueueSeconds, upTo: Self.maxOpenQueueSeconds)
-        self.denyCooloffSeconds = Self.clamp(denyCooloffSeconds, upTo: .max)
+        self.denyCooloffSeconds = Self.clamp(denyCooloffSeconds, upTo: Self.maxDenyCooloffSeconds)
         self.maxApproveSeconds = Self.clamp(maxApproveSeconds, upTo: Self.maxCapSeconds)
         self.maxLeaseSeconds = Self.clamp(maxLeaseSeconds, upTo: Self.maxCapSeconds)
         self.linkCheckSeconds = Self.clamp(linkCheckSeconds, upTo: Self.maxLinkCheckSeconds)
@@ -79,15 +83,69 @@ public struct Config: Codable, Equatable, Sendable {
 
     /// Loads the config; a missing file gives the defaults.
     public static func load(from url: URL) throws -> Config {
-        do {
-            return try decode(FileIO.readFile(url, limit: 1 << 20))
-        } catch FileIOError.posix(_, _, ENOENT) {
-            return Config()
-        }
+        try readFile(url).map(decode) ?? Config()
     }
 
     public func save(to url: URL) throws {
+        try Self.writeFile(ShisaJSON.encoder().encode(self), to: url)
+    }
+
+    private static func readFile(_ url: URL) throws -> Data? {
+        do {
+            return try FileIO.readFile(url, limit: fileSizeLimit)
+        } catch FileIOError.posix(_, _, ENOENT) {
+            return nil
+        }
+    }
+
+    private static func writeFile(_ data: Data, to url: URL) throws {
+        guard data.count <= fileSizeLimit else {
+            throw FileIOError.tooLarge(path: url.path(percentEncoded: false))
+        }
         try FileIO.ensureDirectory(url.deletingLastPathComponent())
-        try FileIO.atomicWrite(ShisaJSON.encoder().encode(self), to: url)
+        try FileIO.atomicWrite(data, to: url)
+    }
+
+    package struct FileSnapshot: Sendable {
+        package enum SaveError: Error {
+            case changedOnDisk
+        }
+
+        package let config: Config
+        private let data: Data?
+        private let url: URL
+
+        package init(url: URL) throws {
+            let data = try Config.readFile(url)
+            self.init(config: try data.map(Config.decode) ?? Config(), data: data, url: url)
+        }
+
+        private init(config: Config, data: Data?, url: URL) {
+            self.config = config
+            self.data = data
+            self.url = url
+        }
+
+        /// Updates the known settings and keeps other settings already in the file.
+        package func save(_ config: Config) throws -> FileSnapshot {
+            var fields = try data.map(Self.fields) ?? [:]
+            let encoder = ShisaJSON.encoder()
+            let previous = try Self.fields(encoder.encode(self.config))
+            let edited = try Self.fields(encoder.encode(config))
+            for (key, value) in edited where (value as? NSObject)?.isEqual(previous[key]) != true {
+                fields[key] = value
+            }
+            let updated = try JSONSerialization.data(withJSONObject: fields, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes])
+            guard try Config.readFile(url) == data else { throw SaveError.changedOnDisk }
+            try Config.writeFile(updated, to: url)
+            return FileSnapshot(config: config, data: updated, url: url)
+        }
+
+        private static func fields(_ data: Data) throws -> [String: Any] {
+            guard let fields = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+                throw CocoaError(.fileReadCorruptFile)
+            }
+            return fields
+        }
     }
 }

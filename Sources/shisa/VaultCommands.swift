@@ -125,12 +125,12 @@ struct UnprotectCommand: VaultCommand {
 
 struct ReloadCommand: VaultCommand {
     static let doc = CommandDoc(
-        details: ["The daemon reads the configuration and file list after it accepts the request. Check the daemon log for the result."],
-        changes: "requests a refresh of the daemon settings and file list.",
-        examples: [Example(command: "shisa reload", result: "Ask the daemon to read the configuration again.")],
+        details: ["The daemon reads the configuration and file list before it replies."],
+        changes: "refreshes the daemon settings and file list.",
+        examples: [Example(command: "shisa reload", result: "Read the configuration again.")],
         exits: Standard.daemonExits)
 
-    static let configuration = CommandConfiguration(commandName: "reload", abstract: "Ask the daemon to reload its settings and file list.", discussion: doc.discussion)
+    static let configuration = CommandConfiguration(commandName: "reload", abstract: "Reload the daemon settings and file list.", discussion: doc.discussion)
 
     func run(using client: VaultClient) throws {
         try client.reload().lines.forEach(Console.out)
