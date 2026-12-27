@@ -26,16 +26,17 @@ extension ControlHandler {
     /// plain and starts the folder's wait (`IntakeLimit`).
     package func confirmIntake(now: Date = Date()) -> IntakeOutcome {
         var outcome = IntakeOutcome()
+        guard !unlocker.screenLocked else { return outcome }
         if let (folder, batch) = startIntakeBatch(now: now, into: &outcome) {
             askIntake(folder, batch, now: now, into: &outcome)
         }
-        outcome.nextAsk = intakeState.withLock { $0.queue.nextAsk() }
+        outcome.nextAsk = nextIntakeAsk()
         return outcome
     }
 
     /// When the next intake prompt may start, or nil when no file waits or a prompt is open.
     package func nextIntakeAsk() -> Date? {
-        intakeState.withLock { $0.queue.nextAsk() }
+        unlocker.screenLocked ? nil : intakeState.withLock { $0.queue.nextAsk() }
     }
 
     private func startIntakeBatch(now: Date, into outcome: inout IntakeOutcome) -> (VaultFolder, [IntakeFile])? {
@@ -62,6 +63,12 @@ extension ControlHandler {
         do {
             try requireApproval([], reason: .protectNewFiles(folder: folder.path, paths: paths, groups: folder.groups), seconds: 0,
                                 source: "intake", subject: folder.path, context: context, peer: nil)
+        } catch is ScreenLocked {
+            intakeState.withLock { state in
+                state.queue.dropped()
+                for file in batch { state.queue.offer(file, now: now) }
+            }
+            return
         } catch {
             mutation.lock()
             defer { mutation.unlock() }

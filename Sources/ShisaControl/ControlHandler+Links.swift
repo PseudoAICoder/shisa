@@ -129,6 +129,7 @@ extension ControlHandler {
             report(.reimportFailed(reason), link: link, event: .linkReimportFailed, fields: ["reason": .string(reason)], into: &result)
             return
         }
+        guard !unlocker.screenLocked else { return }
         linkMemory.withLock { $0.startPrompt(link.id) }
         result.replaced.append(ReplacedLink(linkID: link.id, fileID: file.id, path: link.path, stamp: stamp))
     }
@@ -149,6 +150,8 @@ extension ControlHandler {
         let revived = targets.map(\.file).filter { $0.state == .deleted }.map(\.id)
         do {
             try requireApproval(targets, reason: .reimport(revived: revived), seconds: 0, source: "reimport", peer: nil)
+        } catch is ScreenLocked {
+            return result
         } catch {
             refused(replaced, failure: error as? ControlFailure, into: &result)
             return result

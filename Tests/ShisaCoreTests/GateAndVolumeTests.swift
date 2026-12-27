@@ -69,7 +69,8 @@ final class GateFixture {
     }
 
     init(step: ScriptedApprover.Step = .approve, settings: GateSettings, coolOff: Int = 30, sizes: [Int] = [116, 3389],
-         events: (any EventReporter)? = nil, sharedPromptQueue: Bool = false) throws {
+         events: (any EventReporter)? = nil, sharedPromptQueue: Bool = false,
+         isScreenLocked: @escaping @Sendable () -> Bool = { false }) throws {
         home = try TempHome()
         let vault = try TestVault(paths: home.paths)
         self.vault = vault
@@ -89,7 +90,7 @@ final class GateFixture {
         }
         let database = vault.database
         let direct = ApproverUnlocker(approver: approver, deviceKey: keys.device)
-        let unlocker: any Unlocker = sharedPromptQueue ? SerialUnlocker(direct) : direct
+        let unlocker: any Unlocker = sharedPromptQueue ? SerialUnlocker(direct, isScreenLocked: isScreenLocked) : direct
         self.unlocker = unlocker
         gate = Gate(grants: grants, unlocker: unlocker, audit: audit,
                     ownerUID: getuid(), settings: settings, events: events) { id in
@@ -149,6 +150,63 @@ func concurrently<T: Sendable>(_ bodies: [@Sendable () -> T]) async -> [T] {
         #expect(fixture.gate.open(fixture.ref(entry), callerUID: 0) == .refused(.foreignUID))
         #expect(fixture.approver.callCount == 0)
         #expect(fixture.events(.foreignUIDReject) == 2)
+    }
+
+    @Test(arguments: [GateMode.hold, .retry])
+    func lockedScreenDeniesWithoutQueuingOrStartingCoolOff(_ mode: GateMode) throws {
+        let locked = Mutex(true)
+        let fixture = try GateFixture(settings: GateSettings(mode: mode, hold: 1, window: 5), sharedPromptQueue: true,
+                                      isScreenLocked: { locked.withLock { $0 } })
+        let file = fixture.ref(fixture.entries[0])
+        #expect(fixture.gate.open(file, callerUID: getuid()) == .refused(.denied))
+        #expect(fixture.events(.denied) == 1)
+        #expect(fixture.events(.prompt) == 0)
+        #expect(fixture.approver.callCount == 0)
+        locked.withLock { $0 = false }
+        fixture.gate.updateSettings(hold)
+        #expect(fixture.gate.open(file, callerUID: getuid()) == .granted)
+        #expect(fixture.approver.callCount == 1)
+    }
+
+    @Test func lockedScreenRejectsAWindowGrantBeforeTheLockNotificationArrives() throws {
+        let locked = Mutex(false)
+        let fixture = try GateFixture(settings: hold, sharedPromptQueue: true, isScreenLocked: { locked.withLock { $0 } })
+        let file = fixture.ref(fixture.entries[0])
+        #expect(fixture.gate.open(file, callerUID: getuid()) == .granted)
+        locked.withLock { $0 = true }
+        #expect(fixture.gate.open(file, callerUID: getuid()) == .refused(.denied))
+        #expect(fixture.approver.callCount == 1)
+    }
+
+    @Test(arguments: [true, false])
+    func runLeaseKeepsItsLockPolicy(_ endOnLock: Bool) throws {
+        let fixture = try GateFixture(settings: hold, sharedPromptQueue: true, isScreenLocked: { true })
+        let file = fixture.ref(fixture.entries[0])
+        fixture.grants.add(fileID: file.id, plaintext: try SecureBytes(count: 8), source: .run,
+                           expiry: .lease(id: UUID(), cap: Date().addingTimeInterval(60)), endOnLock: endOnLock)
+        #expect(fixture.gate.open(file, callerUID: getuid()) == (endOnLock ? .refused(.denied) : .granted))
+        #expect(fixture.approver.callCount == 0)
+    }
+
+    @Test func lateScreenLockDoesNotStartCoolOff() throws {
+        let fixture = try GateFixture(step: .after(0, .screenLocked), settings: hold)
+        let file = fixture.ref(fixture.entries[0])
+        #expect(fixture.gate.open(file, callerUID: getuid()) == .refused(.denied))
+        fixture.approver.set(.approve)
+        #expect(fixture.gate.open(file, callerUID: getuid()) == .granted)
+    }
+
+    @Test func lockBeforePromptDeniesInsteadOfTimingOut() throws {
+        let locked = Mutex(false)
+        let fixture = try GateFixture(settings: hold, sharedPromptQueue: true, isScreenLocked: { locked.withLock { $0 } })
+        let file = fixture.ref(fixture.entries[0])
+        let decision = fixture.gate.open(file, callerUID: getuid()) {
+            locked.withLock { $0 = true }
+            return .none
+        }
+        #expect(decision == .refused(.denied))
+        #expect(fixture.events(.prompt) == 0)
+        #expect(fixture.approver.callCount == 0)
     }
 
     @Test func denialStartsCoolOff() throws {

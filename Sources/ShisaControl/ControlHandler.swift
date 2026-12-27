@@ -16,6 +16,8 @@ package struct ControlFailure: Error, Equatable {
     }
 }
 
+struct ScreenLocked: Error {}
+
 private final class UnlockBox: Sendable {
     let outcome = Mutex<UnlockOutcome?>(nil)
     let done = DispatchSemaphore(value: 0)
@@ -33,7 +35,7 @@ package final class ControlHandler: ControlRequestHandling {
     let volume: VaultVolume
     let grants: GrantTable
     private let gate: Gate
-    private let unlocker: any Unlocker
+    let unlocker: any Unlocker
     let audit: AuditLog
     private let mounted: @Sendable () -> Bool
     private let fileSystemOff: @Sendable () -> Bool
@@ -213,6 +215,8 @@ package final class ControlHandler: ControlRequestHandling {
 
     private func controlFailure(_ error: any Error) -> ControlFailure {
         switch error {
+        case is ScreenLocked:
+            ControlFailure(.denied, "the screen is locked")
         case let failure as ControlFailure:
             failure
         case let error as VaultStoreError:
@@ -463,7 +467,7 @@ package final class ControlHandler: ControlRequestHandling {
         intakeState.withLock { $0.retainFolders(Set(folders.map(\.path))) }
         var total = FolderIntake()
         for folder in folders { total.append(takeIn(folder, now: now)) }
-        total.nextAsk = intakeState.withLock { $0.queue.nextAsk() }
+        total.nextAsk = nextIntakeAsk()
         return total
     }
 
@@ -910,7 +914,7 @@ package final class ControlHandler: ControlRequestHandling {
         subject: String? = nil, context: [String: JSONValue] = [:], peer: (any ControlPeer)?
     ) throws -> any UnlockSession {
         let audited = Unlocking.all(targets, expansion)
-        func record(_ event: AuditEvent, _ fields: [String: JSONValue]) {
+        @Sendable func record(_ event: AuditEvent, _ fields: [String: JSONValue]) {
             let fields = fields.merging(context) { $1 }
             guard !audited.isEmpty else {
                 audit.record(event, file: subject, fields)
@@ -918,10 +922,15 @@ package final class ControlHandler: ControlRequestHandling {
             }
             for unlocking in audited { audit.record(event, file: unlocking.target.path, unlocking.fields(fields)) }
         }
-        record(.prompt, ["source": .string(source)])
         let request = ApprovalRequest(files: targets.map(\.reference), companions: expansion.companions, reason: reason,
                                       requestedSeconds: seconds, created: Date())
-        switch awaitUnlock(request, peer: peer) {
+        let outcome: UnlockOutcome = unlocker.screenLocked ? .refused(.screenLocked) : awaitUnlock(request, peer: peer) {
+            record(.prompt, ["source": .string(source)])
+        }
+        switch outcome {
+        case .refused(.screenLocked):
+            record(.denied, ["source": .string(source), "result": .string("screen_lock")])
+            throw ScreenLocked()
         case .approved(let session):
             return session
         case .refused(.timedOut):
@@ -955,11 +964,11 @@ package final class ControlHandler: ControlRequestHandling {
         return done
     }
 
-    private func awaitUnlock(_ request: ApprovalRequest, peer: (any ControlPeer)?) -> UnlockOutcome {
+    private func awaitUnlock(_ request: ApprovalRequest, peer: (any ControlPeer)?, onStart: @escaping @Sendable () -> Void) -> UnlockOutcome {
         let box = UnlockBox()
         let unlocker = unlocker
         let task = Task.detached {
-            let outcome = await TimedUnlock.run(unlocker, request, timeout: Self.promptTimeout)
+            let outcome = await TimedUnlock.run(unlocker, request, timeout: Self.promptTimeout, onStart: onStart)
             box.outcome.withLock { $0 = outcome }
             box.done.signal()
         }
