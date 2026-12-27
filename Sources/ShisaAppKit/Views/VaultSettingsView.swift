@@ -134,7 +134,7 @@ struct VaultSettingsView: View {
                              maximum: setting.maximum, revision: model.dialRevision, begin: model.stopDials) { seconds in
                     model.durations[setting] = String(seconds)
                 }
-                .frame(width: 80, height: 28)
+                .frame(width: 120, height: 28)
                 .help("Drag left or right to change the time. Green shows the default (\(defaultSeconds) s). Yellow shows the saved value (\(savedSeconds) s).")
             }
         } label: {
