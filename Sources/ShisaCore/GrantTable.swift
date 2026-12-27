@@ -141,11 +141,11 @@ public final class GrantTable: Sendable {
 
     public init(clock: any TimeSource = SystemTimeSource(), coolOffSeconds: Int = Config().denyCooloffSeconds) {
         self.clock = clock
-        self.state = Mutex(State(coolOffSeconds: coolOffSeconds))
+        self.state = Mutex(State(coolOffSeconds: min(max(coolOffSeconds, 1), Config.maxDenyCooloffSeconds)))
     }
 
     public func setCoolOffSeconds(_ seconds: Int) {
-        state.withLock { $0.coolOffSeconds = max(seconds, 1) }
+        state.withLock { $0.coolOffSeconds = min(max(seconds, 1), Config.maxDenyCooloffSeconds) }
     }
 
     /// Stores the grants of one approval, ending any grants that they replace.

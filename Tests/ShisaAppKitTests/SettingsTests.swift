@@ -6,8 +6,8 @@ import Testing
 @Suite @MainActor struct SettingsTests {
     @Test func savingPersistsAllValuesBeforeReloading() async throws {
         let home = try SettingsHome()
-        let config = Config(gateMode: .retry, windowSeconds: 900, holdSeconds: 12, openQueueSeconds: 45,
-                            denyCooloffSeconds: 20, maxApproveSeconds: 3_600, maxLeaseSeconds: 86_400, linkCheckSeconds: 90)
+        let config = Config(gateMode: .retry, windowSeconds: 900, holdSeconds: 30, openQueueSeconds: 120,
+                            denyCooloffSeconds: 900, maxApproveSeconds: 3_600, maxLeaseSeconds: 86_400, linkCheckSeconds: 90)
         let daemon = FakeDaemon { request in
             guard request == .reload, (try? Config.load(from: home.path)) == config else {
                 return .error(code: .failure, message: "Settings were not saved before reload.")
@@ -30,7 +30,9 @@ import Testing
             model.durations[duration] = String(config[keyPath: duration.field])
         }
         #expect(model.canSave)
+        #expect(model.savedSeconds(for: .window) == 60)
         await model.save()
+        #expect(model.savedSeconds(for: .window) == 900)
 
         #expect(try Config.load(from: home.path) == config)
         #expect(daemon.requests == [.reload])
@@ -44,7 +46,7 @@ import Testing
         await model.loadIfNeeded()
 
         for duration in SettingsDuration.allCases {
-            let tooLarge = duration.maximum == .max ? String(Int.max) + "0" : String(duration.maximum + 1)
+            let tooLarge = String(duration.maximum + 1)
             for invalid in ["", "0", "-1", "1.5", "abc", tooLarge] {
                 model.durations[duration] = invalid
                 #expect(!model.canSave)

@@ -10,6 +10,17 @@ import Testing
         return try SecureBytes(consuming: &data)
     }
 
+    @Test func refusalPauseIsCappedAtStartupAndReload() {
+        let table = GrantTable(clock: clock, coolOffSeconds: .max)
+        table.recordDenial("a")
+        table.setCoolOffSeconds(.max)
+        table.recordDenial("b")
+        clock.advance(by: 899)
+        #expect(table.inCoolOff("a") && table.inCoolOff("b"))
+        clock.advance(by: 1)
+        #expect(!table.inCoolOff("a") && !table.inCoolOff("b"))
+    }
+
     @Test func grantExpiresAndIsWiped() throws {
         let table = GrantTable(clock: clock)
         let plaintext = try bytes()

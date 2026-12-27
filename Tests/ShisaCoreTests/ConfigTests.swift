@@ -24,9 +24,13 @@ import Testing
     }
 
     @Test func clampsToHardLimits() throws {
-        let high = try Config.decode(Data(#"{"window_seconds":5000,"max_approve_seconds":999999,"max_lease_seconds":100000,"link_check_seconds":99999,"hold_seconds":60,"open_queue_seconds":90}"#.utf8))
-        #expect(high.holdSeconds == 15)
-        #expect(high.openQueueSeconds == 60)
+        let high = try Config.decode(Data(#"{"window_seconds":5000,"deny_cooloff_seconds":901,"max_approve_seconds":999999,"max_lease_seconds":100000,"link_check_seconds":99999,"hold_seconds":60,"open_queue_seconds":121}"#.utf8))
+        #expect(high.denyCooloffSeconds == 900)
+        var changed = Config()
+        changed.denyCooloffSeconds = Int.max
+        #expect(changed.denyCooloffSeconds == 900)
+        #expect(high.holdSeconds == 30)
+        #expect(high.openQueueSeconds == 120)
         #expect(high.linkCheckSeconds == 3600)
         #expect(high.windowSeconds == 900)
         #expect(high.maxApproveSeconds == 86_400)

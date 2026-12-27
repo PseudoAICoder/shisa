@@ -40,7 +40,7 @@ struct VaultSettingsView: View {
                 .disabled(model.isBusy)
             }
 
-            Section("Vault settings") {
+            Section {
                 if model.hasSettings {
                     HStack {
                         Button("Restore Defaults", action: model.restoreDefaults)
@@ -54,7 +54,7 @@ struct VaultSettingsView: View {
                     }
                     .disabled(model.isBusy)
                 }
-                if model.isBusy {
+                if model.isBusy || (!model.hasSettings && model.issue == nil) {
                     HStack {
                         ProgressView().controlSize(.small)
                         Text(model.hasSettings ? "Saving or applying settings…" : "Loading settings…")
@@ -106,8 +106,9 @@ struct VaultSettingsView: View {
                 model.durations[setting] = $0
             }
         )
-        let range = setting.maximum == .max ? "Enter a whole number of 1 or more." :
-            "Enter a whole number from 1 to \(setting.maximum.formatted())."
+        let defaultSeconds = Config()[keyPath: setting.field]
+        let savedSeconds = model.savedSeconds(for: setting)
+        let range = "Enter a whole number from 1 to \(setting.maximum.formatted())."
         return LabeledContent {
             HStack {
                 TextField("Seconds", text: text)
@@ -119,11 +120,12 @@ struct VaultSettingsView: View {
                     .accessibilityLabel("\(title) in seconds")
                 Text("seconds").foregroundStyle(.secondary)
                 SettingsDial(title: "\(title) in seconds", seconds: setting.seconds(text.wrappedValue) ?? 1,
+                             defaultSeconds: defaultSeconds, savedSeconds: savedSeconds,
                              maximum: setting.maximum, revision: model.dialRevision, begin: model.stopDials) { seconds in
                     model.durations[setting] = String(seconds)
                 }
-                .frame(width: 96, height: 22)
-                .help("Drag left or right to change the time.")
+                .frame(width: 80, height: 28)
+                .help("Drag left or right to change the time. Green shows the default (\(defaultSeconds) s). Yellow shows the saved value (\(savedSeconds) s).")
             }
         } label: {
             Text(title)

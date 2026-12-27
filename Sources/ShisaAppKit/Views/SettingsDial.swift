@@ -4,6 +4,8 @@ import SwiftUI
 struct SettingsDial: NSViewRepresentable {
     let title: String
     let seconds: Int
+    let defaultSeconds: Int
+    let savedSeconds: Int
     let maximum: Int
     let revision: UInt
     let begin: () -> UInt
@@ -15,7 +17,8 @@ struct SettingsDial: NSViewRepresentable {
     }
 
     func updateNSView(_ view: DialView, context: Context) {
-        view.configure(title: title, seconds: seconds, maximum: maximum, revision: revision,
+        view.configure(title: title, seconds: seconds, defaultSeconds: defaultSeconds, savedSeconds: savedSeconds,
+                       maximum: maximum, revision: revision,
                        enabled: enabled, begin: begin, change: change)
     }
 
@@ -26,6 +29,8 @@ struct SettingsDial: NSViewRepresentable {
     final class DialView: NSView {
         private var motion = SettingsDialMotion()
         private var seconds = 1
+        private var defaultSeconds = 1
+        private var savedSeconds = 1
         private var maximum = 1
         private var revision: UInt = 0
         private var enabled = false
@@ -40,12 +45,15 @@ struct SettingsDial: NSViewRepresentable {
         override var acceptsFirstResponder: Bool { enabled }
         override var focusRingMaskBounds: NSRect { bounds.insetBy(dx: 1, dy: 2) }
 
-        func configure(title: String, seconds: Int, maximum: Int, revision: UInt, enabled: Bool,
+        func configure(title: String, seconds: Int, defaultSeconds: Int, savedSeconds: Int,
+                       maximum: Int, revision: UInt, enabled: Bool,
                        begin: @escaping () -> UInt, change: @escaping (Int) -> Void) {
             if revision != self.revision || seconds != self.seconds || !enabled { stop() }
             let cursorChanged = self.enabled != enabled
             self.revision = revision
             self.seconds = seconds
+            self.defaultSeconds = defaultSeconds
+            self.savedSeconds = savedSeconds
             self.maximum = maximum
             self.enabled = enabled
             self.begin = begin
@@ -55,6 +63,7 @@ struct SettingsDial: NSViewRepresentable {
             setAccessibilityElement(true)
             setAccessibilityRole(.slider)
             setAccessibilityLabel(title + " dial")
+            setAccessibilityHelp("Default \(defaultSeconds) seconds. Saved value \(savedSeconds) seconds.")
             setAccessibilityValue(seconds)
             setAccessibilityMinValue(1)
             setAccessibilityMaxValue(maximum)
@@ -179,28 +188,43 @@ struct SettingsDial: NSViewRepresentable {
             let bezel = NSBezierPath(roundedRect: frame, xRadius: 4, yRadius: 4)
             NSColor.controlBackgroundColor.setFill()
             bezel.fill()
-            NSColor.separatorColor.setStroke()
-            bezel.stroke()
-
             NSGraphicsContext.saveGraphicsState()
             bezel.addClip()
-            let center = frame.midX
-            let spacing: CGFloat = 5
-            let whole = seconds % 5
-            let offset = (CGFloat(whole) + motion.remainder) * spacing
-            let visibleTicks = Int(frame.width / (2 * spacing)) + 5
-            for tick in -visibleTicks...visibleTicks {
-                let x = center + CGFloat(tick) * spacing - offset
-                let delta = tick - whole
-                let inRange = delta >= 1 - seconds && delta <= maximum - seconds
-                let color = inRange && enabled ? NSColor.secondaryLabelColor : NSColor.quaternaryLabelColor
-                color.setStroke()
-                let height: CGFloat = tick.isMultiple(of: 5) ? 11 : 5
-                drawLine(x: x, y: frame.midY - height / 2, height: height, width: 1)
+            let shadow = NSColor.black.withAlphaComponent(0.24)
+            let light = NSColor.white.withAlphaComponent(0.12)
+            NSGradient(colors: [shadow, .clear, light, .clear, shadow])?.draw(in: frame, angle: 0)
+            NSGradient(colors: [shadow, .clear, light])?.draw(in: frame, angle: 90)
+
+            let radius = frame.width / 2
+            let step: CGFloat = 6 / radius
+            let extent = Int(ceil(.pi / (2 * step)))
+            for delta in -extent...extent {
+                let angle = (CGFloat(delta) - motion.remainder) * step
+                guard abs(angle) < .pi / 2 else { continue }
+                let depth = cos(angle)
+                let x = frame.midX + radius * sin(angle)
+                let value = seconds + delta
+                let inRange = (1...maximum).contains(value)
+                let opacity = (inRange && enabled ? 0.78 : 0.20) * depth * depth
+                NSColor.labelColor.withAlphaComponent(opacity).setStroke()
+                let height = (value.isMultiple(of: 5) ? 13.0 : 7.0) * (0.45 + 0.55 * depth)
+                drawLine(x: x, y: frame.midY - height / 2, height: height, width: 0.5 + 0.6 * depth)
             }
+
+            func marker(_ value: Int, color: NSColor, y: CGFloat) {
+                let angle = (CGFloat(value - seconds) - motion.remainder) * step
+                let limit = asin((radius - 3) / radius)
+                let x = frame.midX + radius * sin(min(max(angle, -limit), limit))
+                color.withAlphaComponent(enabled ? (abs(angle) > limit ? 0.55 : 1) : 0.3).setFill()
+                NSBezierPath(roundedRect: NSRect(x: x - 1.5, y: y, width: 3, height: 6), xRadius: 1, yRadius: 1).fill()
+            }
+            marker(defaultSeconds, color: .systemGreen, y: frame.maxY - 7)
+            marker(savedSeconds, color: .systemYellow, y: frame.minY + 1)
             (enabled ? NSColor.controlAccentColor : NSColor.tertiaryLabelColor).setStroke()
-            drawLine(x: center, y: frame.minY + 2, height: frame.height - 4, width: 1.5)
+            drawLine(x: frame.midX, y: frame.minY + 7, height: frame.height - 14, width: 2)
             NSGraphicsContext.restoreGraphicsState()
+            NSColor.separatorColor.setStroke()
+            bezel.stroke()
             if window?.firstResponder === self {
                 NSGraphicsContext.saveGraphicsState()
                 NSFocusRingPlacement.only.set()

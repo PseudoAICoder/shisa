@@ -10,7 +10,7 @@ public struct GateSettings: Equatable, Sendable {
     public var window: TimeInterval
     public var queueWait: TimeInterval
 
-    public init(mode: GateMode, hold: TimeInterval, window: TimeInterval, queueWait: TimeInterval = TimeInterval(Config.maxOpenQueueSeconds)) {
+    public init(mode: GateMode, hold: TimeInterval, window: TimeInterval, queueWait: TimeInterval = TimeInterval(Config().openQueueSeconds)) {
         self.mode = mode
         self.hold = hold
         self.window = window

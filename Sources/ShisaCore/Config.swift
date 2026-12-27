@@ -9,17 +9,20 @@ public enum GateMode: String, Codable, Sendable {
 /// `config.json`. Every key is optional; out-of-range values are clamped and unknown keys ignored.
 public struct Config: Codable, Equatable, Sendable {
     private static let fileSizeLimit = 1 << 20
+    public static let maxDenyCooloffSeconds = 900
     public static let maxWindowSeconds = 900
     public static let maxCapSeconds = 86_400
     public static let maxLinkCheckSeconds = 3600
-    public static let maxHoldSeconds = 15
-    public static let maxOpenQueueSeconds = 60
+    public static let maxHoldSeconds = 30
+    public static let maxOpenQueueSeconds = 120
 
     public var gateMode: GateMode
     public var windowSeconds: Int
     public var holdSeconds: Int
     public var openQueueSeconds: Int
-    public var denyCooloffSeconds: Int
+    public var denyCooloffSeconds: Int {
+        didSet { denyCooloffSeconds = Self.clamp(denyCooloffSeconds, upTo: Self.maxDenyCooloffSeconds) }
+    }
     public var maxApproveSeconds: Int
     public var maxLeaseSeconds: Int
     public var linkCheckSeconds: Int
@@ -28,7 +31,7 @@ public struct Config: Codable, Equatable, Sendable {
         gateMode: GateMode = .hold,
         windowSeconds: Int = 60,
         holdSeconds: Int = 15,
-        openQueueSeconds: Int = maxOpenQueueSeconds,
+        openQueueSeconds: Int = 60,
         denyCooloffSeconds: Int = 30,
         maxApproveSeconds: Int = 28_800,
         maxLeaseSeconds: Int = 28_800,
@@ -38,7 +41,7 @@ public struct Config: Codable, Equatable, Sendable {
         self.windowSeconds = Self.clamp(windowSeconds, upTo: Self.maxWindowSeconds)
         self.holdSeconds = Self.clamp(holdSeconds, upTo: Self.maxHoldSeconds)
         self.openQueueSeconds = Self.clamp(openQueueSeconds, upTo: Self.maxOpenQueueSeconds)
-        self.denyCooloffSeconds = Self.clamp(denyCooloffSeconds, upTo: .max)
+        self.denyCooloffSeconds = Self.clamp(denyCooloffSeconds, upTo: Self.maxDenyCooloffSeconds)
         self.maxApproveSeconds = Self.clamp(maxApproveSeconds, upTo: Self.maxCapSeconds)
         self.maxLeaseSeconds = Self.clamp(maxLeaseSeconds, upTo: Self.maxCapSeconds)
         self.linkCheckSeconds = Self.clamp(linkCheckSeconds, upTo: Self.maxLinkCheckSeconds)

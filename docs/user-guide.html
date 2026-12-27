@@ -80,7 +80,7 @@ dl.gl dd{margin:0;color:var(--ink)}
 
 <section class="band" id="access"><div class="wrap">
 <h2>Approve access</h2>
-<p>When a program opens a locked file, it can wait for up to 60 seconds for its request to appear. After the dialog appears, you have 15 seconds to answer by default. If you approve, the file is readable for 60 seconds by default. Opening or viewing the folder does not ask for approval.</p>
+<p>When a program opens a locked file, it waits up to 60 seconds by default for its request to appear. After the dialog appears, you have 15 seconds to answer by default. If you approve, the file is readable for 60 seconds by default. Opening or viewing the folder does not ask for approval.</p>
 <p>If you use retry mode, the first open fails while Shisa asks for approval. After you approve, try the operation again while the file is readable.</p>
 <p>A request names the file or group. Approve only requests you expect. After a refusal or timeout, automatic requests for the same file pause for 30 seconds by default.</p>
 <p>You can approve a file in <b>Files</b> or a <span class="g" data-g="group">group</span> in <b>Groups</b> before you start a program. To end all current approvals, select <b>Lock Now</b>.</p>
@@ -118,7 +118,7 @@ dl.gl dd{margin:0;color:var(--ink)}
 
 <section class="band" id="config"><div class="wrap">
 <h2>Advanced settings</h2>
-<p>In <span class="g" data-g="shisa">Shisa</span>, open <b>Settings</b>. Enter times in whole seconds, or drag each dial left or right. A fast drag can keep the dial moving briefly after you release it. Select <b>Save Settings</b> to save your changes and apply them to the background service. If the service is unavailable, select <b>Apply Again</b> when it is available.</p>
+<p>In <span class="g" data-g="shisa">Shisa</span>, open <b>Settings</b>. Enter times in whole seconds, or drag each dial left or right. The green bar shows the default. The yellow bar shows the last saved value. A fast drag can keep the dial moving briefly after you release it. Select <b>Save Settings</b> to save your changes and apply them to the background service. If the service is unavailable, select <b>Apply Again</b> when it is available.</p>
 <dl class="gl">
 <dt>File access</dt><dd>Choose whether a program waits for approval or must open the file again after you approve. Set the default access time, the time a program waits for your answer, the time it waits for a prompt, and the pause after a refusal.</dd>
 <dt>Access limits</dt><dd>Set the longest access times for approvals and commands started with <code>shisa run</code>. Both default to 8 hours.</dd>
@@ -131,9 +131,9 @@ dl.gl dd{margin:0;color:var(--ink)}
 <dl class="gl">
 <dt><code>gate_mode</code></dt><dd><code>hold</code> (default) waits for approval. <code>retry</code> asks for approval and requires the program to open the file again.</dd>
 <dt><code>window_seconds</code></dt><dd>Default access time. Default 60. Range 1 to 900.</dd>
-<dt><code>hold_seconds</code></dt><dd>Time to answer an approval prompt. Default 15. Range 1 to 15.</dd>
-<dt><code>open_queue_seconds</code></dt><dd>Time to wait for an approval prompt. Default 60. Range 1 to 60.</dd>
-<dt><code>deny_cooloff_seconds</code></dt><dd>Pause after a refusal. Default 30. Minimum 1.</dd>
+<dt><code>hold_seconds</code></dt><dd>Time to answer an approval prompt. Default 15. Range 1 to 30.</dd>
+<dt><code>open_queue_seconds</code></dt><dd>Time to wait for an approval prompt. Default 60. Range 1 to 120.</dd>
+<dt><code>deny_cooloff_seconds</code></dt><dd>Pause after a refusal. Default 30. Range 1 to 900.</dd>
 <dt><code>max_approve_seconds</code></dt><dd>Maximum approval time. Default 28,800. Range 1 to 86,400.</dd>
 <dt><code>max_lease_seconds</code></dt><dd>Maximum command access time. Default 28,800. Range 1 to 86,400.</dd>
 <dt><code>link_check_seconds</code></dt><dd>Time between link checks. Default 30. Range 1 to 3,600.</dd>

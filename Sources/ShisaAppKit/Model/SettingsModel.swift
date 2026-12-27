@@ -29,7 +29,7 @@ enum SettingsDuration: CaseIterable {
         case .window: Config.maxWindowSeconds
         case .hold: Config.maxHoldSeconds
         case .openQueue: Config.maxOpenQueueSeconds
-        case .denyCooloff: .max
+        case .denyCooloff: Config.maxDenyCooloffSeconds
         case .maxApprove, .maxLease: Config.maxCapSeconds
         case .linkCheck: Config.maxLinkCheckSeconds
         }
@@ -78,6 +78,10 @@ final class SettingsModel {
         self.client = client
         self.preferences = preferences
         needsApply = preferences?.vaultSettingsNeedApply ?? false
+    }
+
+    func savedSeconds(for setting: SettingsDuration) -> Int {
+        (saved?.config ?? Config())[keyPath: setting.field]
     }
 
     var hasSettings: Bool { saved != nil }

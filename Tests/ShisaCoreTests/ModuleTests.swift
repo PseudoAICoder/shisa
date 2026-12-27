@@ -267,9 +267,9 @@ final class CountingUnlocks: Sendable {
         #expect(fixture.events(.timeout) >= 1)
     }
 
-    @Test func holdIsCappedAtFifteenSeconds() throws {
+    @Test func holdIsCappedAtThirtySeconds() throws {
         let config = try Config.decode(Data(#"{"hold_seconds":600}"#.utf8))
-        #expect(GateSettings(config: config).hold == 15)
+        #expect(GateSettings(config: config).hold == 30)
     }
 
     @Test func otherRequestsAnswerWhileAnOpenWaits() async throws {

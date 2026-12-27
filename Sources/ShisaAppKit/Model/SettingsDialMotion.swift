@@ -16,7 +16,7 @@ struct SettingsDialMotion {
 
     mutating func drag(_ delta: Double, at time: TimeInterval, seconds: Int, maximum: Int) -> Int {
         let elapsed = Self.elapsed(since: lastDragTime, at: time)
-        let movement = Self.movement(delta, elapsed: elapsed, maximum: maximum)
+        let movement = Self.movement(-delta, elapsed: elapsed, maximum: maximum)
         let speed = min(max(movement / elapsed, -Self.maximumCoastingSpeed), Self.maximumCoastingSpeed)
         velocity = velocity.sign == speed.sign ? velocity * 0.3 + speed * 0.7 : speed
         lastDragTime = time
@@ -59,7 +59,7 @@ struct SettingsDialMotion {
         let distance = min(max(delta, -240), 240)
         let pointsPerFrame = abs(distance) * frameInterval / elapsed
         let speed = min(max((pointsPerFrame - 2) / 24, 0), 1)
-        let acceleration = Double(min(maximum / 60, 3600)) * speed * speed
+        let acceleration = Double(min(maximum / 60, 15)) * speed * speed
         return distance * (1 + acceleration) / pointsPerSecond
     }
 
