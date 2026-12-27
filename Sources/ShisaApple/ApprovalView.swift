@@ -8,6 +8,8 @@ struct ApprovalView: View {
     private static let shisaIcon = Bundle.main.url(forResource: "AppIcon", withExtension: "icns")
         .flatMap { NSImage(contentsOf: $0) }
 
+    @Environment(\.appearsActive) private var appearsActive
+
     let presentation: ApprovalPresentation
     let context: LAContext?
     let fallback: () -> Void
@@ -56,7 +58,9 @@ struct ApprovalView: View {
             HStack(spacing: 10) {
                 if let context {
                     AuthenticationIcon(context: context)
-                        .frame(width: 44, height: 44)
+                        .saturation(appearsActive ? 1 : 0)
+                        .padding(6)
+                        .background(.white, in: Circle())
                     VStack(alignment: .leading, spacing: 3) {
                         Text("Authenticate to approve").fontWeight(.medium)
                         Button("Use System Dialog…", action: fallback).buttonStyle(.link)
@@ -175,8 +179,14 @@ private struct AuthenticationIcon: NSViewRepresentable {
     let context: LAContext
 
     func makeNSView(context: Context) -> LAAuthenticationView {
-        LAAuthenticationView(context: self.context, controlSize: .large)
+        let view = LAAuthenticationView(context: self.context, controlSize: .regular)
+        view.appearance = NSAppearance(named: .aqua)
+        return view
     }
 
     func updateNSView(_ nsView: LAAuthenticationView, context: Context) {}
+
+    func sizeThatFits(_ proposal: ProposedViewSize, nsView: LAAuthenticationView, context: Context) -> CGSize? {
+        nsView.fittingSize
+    }
 }
