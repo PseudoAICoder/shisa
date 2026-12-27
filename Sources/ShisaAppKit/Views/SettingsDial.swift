@@ -249,10 +249,11 @@ struct SettingsDial: NSViewRepresentable {
 
             func marker(_ value: Int, color: NSColor, y: CGFloat) {
                 let angle = (CGFloat(value - seconds) - offset) * step
-                guard abs(angle) < .pi / 2 else { return }
-                let x = frame.midX + radius * sin(angle)
-                let depth = cos(angle)
-                color.withAlphaComponent((enabled ? 1 : 0.3) * depth * depth).setFill()
+                let position = sin(min(max(angle, -.pi / 2), .pi / 2))
+                let inset = min(3, radius)
+                let x = frame.midX + min(max(radius * position, inset - radius), radius - inset)
+                let opacity = 1 - 0.62 * position * position
+                color.withAlphaComponent(enabled ? opacity : opacity * 0.3).setFill()
                 NSBezierPath(roundedRect: NSRect(x: x - 1.5, y: y, width: 3, height: 6), xRadius: 1, yRadius: 1).fill()
             }
             marker(defaultSeconds, color: .systemGreen, y: frame.maxY - 7)
