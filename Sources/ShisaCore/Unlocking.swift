@@ -25,7 +25,12 @@ public enum UnlockOutcome: Sendable {
 /// Secure Enclave unlocker's `LAContext` both shows the prompt and authorises the key operations.
 /// Implementations must return soon after their task is cancelled; the gate cancels an unanswered prompt.
 public protocol Unlocker: Sendable {
+    var screenLocked: Bool { get }
     func unlock(_ request: ApprovalRequest) async -> UnlockOutcome
+}
+
+extension Unlocker {
+    public var screenLocked: Bool { false }
 }
 
 #if DEBUG

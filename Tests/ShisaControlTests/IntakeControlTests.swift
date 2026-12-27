@@ -12,6 +12,26 @@ import Testing
         return rig
     }
 
+    @Test func lockedIntakeKeepsTheSameFileEligibleAfterUnlock() async throws {
+        let rig = try await watchedAWS()
+        let notes = try rig.write(sampleContent(9), ".aws/notes")
+        rig.unlocker.locked.withLock { $0 = true }
+        let intake = rig.handler.scanWatchedFolders()
+        #expect(intake.nextAsk == nil)
+        #expect(await rig.confirmIntake().notProtected == nil)
+        #expect(!isSymlink(notes))
+        rig.unlocker.locked.withLock { $0 = false }
+        let prompts = rig.auditEvents("prompt").count
+        rig.unlocker.set(.refuse(.screenLocked))
+        #expect(await rig.confirmIntake().notProtected == nil)
+        #expect(rig.auditEvents("prompt").count == prompts)
+        #expect(rig.auditEvents("denied").last?["result"] == .string("screen_lock"))
+        #expect(await rig.status().skippedFiles.first?.reason == .awaitingApproval)
+        rig.unlocker.set(.approve)
+        #expect(await rig.confirmIntake(after: 30).protected.count == 1)
+        #expect(isSymlink(notes))
+    }
+
     @Test func aNewFileStaysPlainUntilTheIntakePromptIsApproved() async throws {
         let rig = try await watchedAWS()
         let calls = rig.unlocker.callCount

@@ -696,6 +696,7 @@ public struct ApprovalRequest: Codable, Equatable, Sendable {
 public enum ApprovalResult: Codable, Equatable, Sendable {
     case approved
     case denied
+    case screenLocked
     case cancelled
     case timedOut
     case failed(message: String)

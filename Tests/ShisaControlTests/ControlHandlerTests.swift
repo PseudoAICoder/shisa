@@ -141,6 +141,17 @@ import Testing
         #expect(report.problems == [LinkProblem(linkID: entry.linkID, fileID: entry.id, path: entry.path, kind: .replaced)])
     }
 
+    @Test func lockedScreenRejectsApprovalWithoutCallingUnlocker() async throws {
+        let rig = try ControlRig()
+        let entry = try await rig.setUpProtected("a", sampleContent(5))
+        let before = rig.unlocker.callCount
+        rig.unlocker.locked.withLock { $0 = true }
+        let response = await rig.call(.approve(selection: FileSelection(paths: [entry.path]), seconds: 60))
+        #expect(isErrorCode(response, .denied))
+        #expect(rig.unlocker.callCount == before)
+        #expect(rig.liveContent(entry) == nil)
+    }
+
     @Test func approveCreatesGrantsThroughTheUnlockerOnly() async throws {
         let rig = try ControlRig()
         let first = sampleContent(40)

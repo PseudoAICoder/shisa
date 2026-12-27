@@ -262,7 +262,7 @@ final class Running: Sendable {
         mountPath = parent + "/" + paths.mountPoint.lastPathComponent
 
         grants = GrantTable(coolOffSeconds: config.denyCooloffSeconds)
-        let unlocker = SerialUnlocker(approval.unlocker)
+        let unlocker = SerialUnlocker(approval.unlocker) { ScreenSession.isLocked }
         gate = Gate(
             grants: grants,
             unlocker: unlocker,
@@ -382,6 +382,12 @@ final class Running: Sendable {
         defer { folderWatcher.stop() }
         linkEventWatcher.start()
         defer { linkEventWatcher.stop() }
+        let center = DistributedNotificationCenter.default()
+        let unlock = center.addObserver(forName: ScreenUnlock.unlockedNotification, object: nil, queue: nil) { [self] _ in
+            folderWatcher.rescan()
+            linkEventWatcher.enqueueUnsettled()
+        }
+        defer { center.removeObserver(unlock) }
         return MainRunLoop.run { [self] in mountAndServe() }
     }
 
