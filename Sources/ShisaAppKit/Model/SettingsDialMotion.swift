@@ -10,7 +10,7 @@ struct SettingsDialMotion {
 
     private(set) var remainder = 0.0
     private(set) var isCoasting = false
-    private var velocity = 0.0
+    private(set) var velocity = 0.0
     private var lastDragTime: TimeInterval?
     private var lastScrollTime: TimeInterval?
 
@@ -32,7 +32,7 @@ struct SettingsDialMotion {
     mutating func release(at time: TimeInterval) {
         guard let lastDragTime, time >= lastDragTime, time - lastDragTime < Self.dragReleaseLimit,
               abs(velocity) >= Self.minimumCoastingSpeed else {
-            self = Self()
+            if let lastDragTime, time - lastDragTime >= Self.dragReleaseLimit { velocity = 0 }
             return
         }
         velocity = min(max(velocity, -Self.maximumCoastingSpeed), Self.maximumCoastingSpeed)
@@ -45,7 +45,7 @@ struct SettingsDialMotion {
         let movement = velocity * (1 - decay) / Self.braking
         velocity *= decay
         let next = move(movement, seconds: seconds, maximum: maximum)
-        if abs(velocity) < 1 { self = Self() }
+        if abs(velocity) < 1 { isCoasting = false }
         return next
     }
 
@@ -75,8 +75,24 @@ struct SettingsDialMotion {
             self = Self()
             return maximum
         }
-        let whole = Int(distance.rounded(.towardZero))
+        let whole = Int(distance.rounded(.toNearestOrEven))
         remainder = distance - Double(whole)
         return seconds + whole
+    }
+}
+
+struct DialSettle {
+    static let duration: TimeInterval = 0.65
+    let displacement: Double
+    let velocity: Double
+
+    func offset(at elapsed: TimeInterval) -> Double {
+        guard elapsed < Self.duration else { return 0 }
+        let frequency = 28.0
+        let damping = frequency * 0.35
+        let oscillation = sqrt(frequency * frequency - damping * damping)
+        let phase = elapsed * oscillation
+        let amplitude = (velocity + damping * displacement) / oscillation
+        return exp(-damping * elapsed) * (displacement * cos(phase) + amplitude * sin(phase))
     }
 }

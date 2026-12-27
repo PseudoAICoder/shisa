@@ -111,14 +111,24 @@ struct VaultSettingsView: View {
         let range = "Enter a whole number from 1 to \(setting.maximum.formatted())."
         return LabeledContent {
             HStack {
-                TextField("Seconds", text: text)
-                    .labelsHidden()
-                    .multilineTextAlignment(.trailing)
-                    .monospacedDigit()
-                    .frame(width: 72)
-                    .focused($focusedField, equals: setting)
-                    .accessibilityLabel("\(title) in seconds")
-                Text("seconds").foregroundStyle(.secondary)
+                VStack(alignment: .trailing, spacing: 2) {
+                    HStack {
+                        TextField("Seconds", text: text)
+                            .labelsHidden()
+                            .multilineTextAlignment(.trailing)
+                            .monospacedDigit()
+                            .frame(width: 72)
+                            .focused($focusedField, equals: setting)
+                            .accessibilityLabel("\(title) in seconds")
+                        Text("seconds").foregroundStyle(.secondary)
+                    }
+                    if let breakdown = setting.timeBreakdown(text.wrappedValue) {
+                        Text(breakdown)
+                            .font(.caption)
+                            .monospacedDigit()
+                            .foregroundStyle(.secondary)
+                    }
+                }
                 SettingsDial(title: "\(title) in seconds", seconds: setting.seconds(text.wrappedValue) ?? 1,
                              defaultSeconds: defaultSeconds, savedSeconds: savedSeconds,
                              maximum: setting.maximum, revision: model.dialRevision, begin: model.stopDials) { seconds in

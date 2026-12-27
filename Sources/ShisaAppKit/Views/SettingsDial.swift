@@ -37,7 +37,11 @@ struct SettingsDial: NSViewRepresentable {
         private var dragging = false
         private var pointerDisassociated = false
         private var trackingScroll = false
-        private var coastingTimer: Timer?
+        private var animationTimer: Timer?
+        private var scrollEnd: Timer?
+        private var settling: DialSettle?
+        private var visualOffset = 0.0
+        private var offset: Double { settling == nil ? motion.remainder : visualOffset }
         private var lastFrame: TimeInterval = 0
         private var begin: () -> UInt = { 0 }
         private var change: (Int) -> Void = { _ in }
@@ -115,19 +119,35 @@ struct SettingsDial: NSViewRepresentable {
             guard dragging else { return }
             restorePointer()
             motion.release(at: event.timestamp)
-            if motion.isCoasting {
-                lastFrame = ProcessInfo.processInfo.systemUptime
-                let timer = Timer(timeInterval: 1.0 / 60, repeats: true) { [weak self] timer in
-                    guard let self else {
-                        timer.invalidate()
-                        return
-                    }
-                    MainActor.assumeIsolated { self.coast() }
+            if motion.isCoasting { animate() } else { settle() }
+        }
+
+        private func animate() {
+            lastFrame = ProcessInfo.processInfo.systemUptime
+            guard animationTimer == nil else { return }
+            let timer = Timer(timeInterval: 1.0 / 60, repeats: true) { [weak self] timer in
+                guard let self else {
+                    timer.invalidate()
+                    return
                 }
-                coastingTimer = timer
-                RunLoop.main.add(timer, forMode: .common)
+                MainActor.assumeIsolated { self.advanceAnimation() }
             }
-            needsDisplay = true
+            animationTimer = timer
+            RunLoop.main.add(timer, forMode: .common)
+        }
+
+        private func settle() {
+            scrollEnd?.invalidate()
+            scrollEnd = nil
+            trackingScroll = false
+            guard !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion,
+                  abs(motion.remainder) > 0.001 || abs(motion.velocity) > 0.01 else {
+                stop()
+                return
+            }
+            visualOffset = motion.remainder
+            settling = DialSettle(displacement: visualOffset, velocity: min(max(motion.velocity, -18), 18))
+            animate()
         }
 
         override func scrollWheel(with event: NSEvent) {
@@ -150,9 +170,17 @@ struct SettingsDial: NSViewRepresentable {
             let next = motion.scroll(-delta, at: event.timestamp, seconds: seconds, maximum: maximum)
             update(next)
             let atBound = (delta > 0 && next == 1) || (delta < 0 && next == maximum)
-            if (momentum && atBound)
-                || event.phase.contains(.cancelled) || event.momentumPhase.contains(.ended) || event.momentumPhase.contains(.cancelled) {
-                stop()
+            scrollEnd?.invalidate()
+            scrollEnd = nil
+            if (momentum && atBound) || event.phase.contains(.cancelled)
+                || event.momentumPhase.contains(.ended) || event.momentumPhase.contains(.cancelled) {
+                settle()
+            } else if !momentum && (event.phase.isEmpty || event.phase.contains(.ended)) {
+                let timer = Timer(timeInterval: 0.08, repeats: false) { [weak self] _ in
+                    MainActor.assumeIsolated { self?.settle() }
+                }
+                scrollEnd = timer
+                RunLoop.main.add(timer, forMode: .common)
             }
         }
 
@@ -167,7 +195,7 @@ struct SettingsDial: NSViewRepresentable {
         }
 
         override func cancelOperation(_ sender: Any?) {
-            if dragging || motion.isCoasting || trackingScroll { stop() }
+            if dragging || animationTimer != nil || trackingScroll { stop() }
             else { super.cancelOperation(sender) }
         }
 
@@ -190,32 +218,40 @@ struct SettingsDial: NSViewRepresentable {
             bezel.fill()
             NSGraphicsContext.saveGraphicsState()
             bezel.addClip()
-            let shadow = NSColor.black.withAlphaComponent(0.24)
-            let light = NSColor.white.withAlphaComponent(0.12)
-            NSGradient(colors: [shadow, .clear, light, .clear, shadow])?.draw(in: frame, angle: 0)
-            NSGradient(colors: [shadow, .clear, light])?.draw(in: frame, angle: 90)
+            let shadow = NSColor.black.withAlphaComponent(0.32)
+            let light = NSColor.white.withAlphaComponent(0.035)
+            NSGradient(colors: [shadow, .clear, .clear, .clear, shadow])?.draw(in: frame, angle: 0)
+            NSGradient(colors: [NSColor.black.withAlphaComponent(0.10), .clear, light])?.draw(in: frame, angle: 90)
 
             let radius = frame.width / 2
             let step: CGFloat = 6 / radius
             let extent = Int(ceil(.pi / (2 * step)))
             for delta in -extent...extent {
-                let angle = (CGFloat(delta) - motion.remainder) * step
+                let angle = (CGFloat(delta) - offset) * step
                 guard abs(angle) < .pi / 2 else { continue }
                 let depth = cos(angle)
                 let x = frame.midX + radius * sin(angle)
                 let value = seconds + delta
                 let inRange = (1...maximum).contains(value)
-                let opacity = (inRange && enabled ? 0.78 : 0.20) * depth * depth
+                let opacity = (enabled ? 0.78 : 0.20) * depth * depth * depth
+                if !inRange || depth < 0.60 {
+                    let diameter = 1.2 + 0.55 * depth
+                    NSColor.labelColor.withAlphaComponent((enabled ? 0.50 : 0.20) * depth).setFill()
+                    NSBezierPath(ovalIn: NSRect(x: x - diameter / 2, y: frame.midY - diameter / 2,
+                                                width: diameter, height: diameter)).fill()
+                    continue
+                }
                 NSColor.labelColor.withAlphaComponent(opacity).setStroke()
                 let height = (value.isMultiple(of: 5) ? 13.0 : 7.0) * (0.45 + 0.55 * depth)
                 drawLine(x: x, y: frame.midY - height / 2, height: height, width: 0.5 + 0.6 * depth)
             }
 
             func marker(_ value: Int, color: NSColor, y: CGFloat) {
-                let angle = (CGFloat(value - seconds) - motion.remainder) * step
-                let limit = asin((radius - 3) / radius)
-                let x = frame.midX + radius * sin(min(max(angle, -limit), limit))
-                color.withAlphaComponent(enabled ? (abs(angle) > limit ? 0.55 : 1) : 0.3).setFill()
+                let angle = (CGFloat(value - seconds) - offset) * step
+                guard abs(angle) < .pi / 2 else { return }
+                let x = frame.midX + radius * sin(angle)
+                let depth = cos(angle)
+                color.withAlphaComponent((enabled ? 1 : 0.3) * depth * depth).setFill()
                 NSBezierPath(roundedRect: NSRect(x: x - 1.5, y: y, width: 3, height: 6), xRadius: 1, yRadius: 1).fill()
             }
             marker(defaultSeconds, color: .systemGreen, y: frame.maxY - 7)
@@ -255,12 +291,19 @@ struct SettingsDial: NSViewRepresentable {
             revision = begin()
         }
 
-        private func coast() {
+        private func advanceAnimation() {
             let now = ProcessInfo.processInfo.systemUptime
+            if let settling {
+                let elapsed = now - lastFrame
+                visualOffset = settling.offset(at: elapsed)
+                needsDisplay = true
+                if elapsed >= DialSettle.duration { stop() }
+                return
+            }
             let next = motion.coast(for: now - lastFrame, seconds: seconds, maximum: maximum)
             lastFrame = now
             update(next)
-            if !motion.isCoasting { stop() }
+            if !motion.isCoasting { settle() }
         }
 
         private func update(_ value: Int) {
@@ -285,8 +328,11 @@ struct SettingsDial: NSViewRepresentable {
 
         func stop() {
             restorePointer()
-            coastingTimer?.invalidate()
-            coastingTimer = nil
+            animationTimer?.invalidate()
+            animationTimer = nil
+            scrollEnd?.invalidate()
+            scrollEnd = nil
+            settling = nil
             trackingScroll = false
             motion = SettingsDialMotion()
             needsDisplay = true

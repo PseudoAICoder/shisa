@@ -2,6 +2,44 @@ import Testing
 @testable import ShisaAppKit
 
 @Suite struct SettingsDialTests {
+    @Test func slowReleaseSnapsToNearestSecondWithoutChangingValueDuringBounce() {
+        for direction in [-1.0, 1.0] {
+            var motion = SettingsDialMotion()
+            var seconds = 60
+            for i in 0..<4 {
+                seconds = motion.drag(direction, at: Double(i) / 60, seconds: seconds, maximum: 900)
+            }
+            motion.release(at: 0.3)
+            #expect(!motion.isCoasting)
+            #expect(seconds == 60 - Int(direction))
+            let spring = DialSettle(displacement: motion.remainder, velocity: motion.velocity)
+            #expect(abs(spring.offset(at: 0) - direction / 3) < 0.0001)
+            #expect(spring.offset(at: 0.12) * direction < 0)
+            #expect(spring.offset(at: 1) == 0)
+            #expect(motion.coast(for: 1, seconds: seconds, maximum: 900) == seconds)
+        }
+    }
+
+    @Test func trackpadAlsoRoundsToNearestSecond() {
+        var motion = SettingsDialMotion()
+        var seconds = 60
+        for i in 0..<4 {
+            seconds = motion.scroll(1, at: Double(i) / 60, seconds: seconds, maximum: 900)
+        }
+        #expect(seconds == 61)
+        #expect(abs(motion.remainder) < 0.5)
+    }
+
+    @Test func accessTimesIncludeHoursMinutesAndSeconds() {
+        for setting in [SettingsDuration.maxApprove, .maxLease] {
+            #expect(setting.timeBreakdown("28800") == "8 h 0 m 0 s")
+            #expect(setting.timeBreakdown("3661") == "1 h 1 m 1 s")
+            #expect(setting.timeBreakdown("86400") == "24 h 0 m 0 s")
+            #expect(setting.timeBreakdown("86401") == nil)
+        }
+        #expect(SettingsDuration.window.timeBreakdown("60") == nil)
+    }
+
     @Test func slowDragAccumulatesOneSecondAtATimeAndDoesNotCoast() {
         var motion = SettingsDialMotion()
         var seconds = 60
