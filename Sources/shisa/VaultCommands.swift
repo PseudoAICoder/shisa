@@ -157,7 +157,7 @@ struct ApproveCommand: VaultCommand {
     static let doc = CommandDoc(
         details: [
             "While the approval is live, any program of this user can read the files. Prefer `shisa run`, which ends the approval when its command exits. `shisa lock` ends it early.",
-            "A file in a group that is marked to unlock together brings the other active files of that group into the same approval (see `shisa group`). For one file, the prompt names those files when there are at most 3, and their number when there are more. For several files, it names one total of files.",
+            "A file in a group that is marked to unlock together brings the other active files of that group into the same approval (see `shisa group`). The Shisa dialog lists the requested files and the other files that unlock with them.",
         ],
         changes: "makes the files readable until the time is up.",
         person: PersonStep(action: "Approve with Touch ID.", enforcedBy: "Touch ID"),

@@ -55,7 +55,7 @@ struct OutcomeBar: View {
         if let running = actions.running {
             bar {
                 ProgressView().controlSize(.small)
-                Text(running.action.asksForTouchID ? "\(running.title): answer the Touch ID dialog." : "\(running.title)…")
+                Text(running.action.asksForTouchID ? "\(running.title) — Review the request in the Shisa approval window." : "\(running.title)…")
                 Spacer()
             }
             .accessibilityElement(children: .combine)

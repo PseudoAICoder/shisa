@@ -22,7 +22,10 @@ enum EpochSetup {
         }
         do {
             try Running.checkedSecrets {
-                try waitFor { try await startup.prepare() }
+                let result: Result<Void, any Error> = MainRunLoop.run {
+                    Result { try waitFor { try await startup.prepare() } }
+                }
+                try result.get()
             }
         } catch let refusal as EpochRefusal {
             throw RuntimeCheckFailure(check: refusal.check)

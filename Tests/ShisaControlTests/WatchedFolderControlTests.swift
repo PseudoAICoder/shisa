@@ -100,7 +100,7 @@ extension ControlRig {
         for name in [".env", "config"] { #expect(isSymlink(rig.root.appending(path: ".aws/\(name)"))) }
         for name in ["big", ".DS_Store", "config~", "sso/cache"] { #expect(!isSymlink(rig.root.appending(path: ".aws/\(name)"))) }
         #expect(rig.unlocker.callCount == 1, "one prompt for the folder and its groups")
-        #expect(rig.lastRequest?.reason == .watch(folder: "~/.aws", groups: ["aws"], plainFiles: 2), "the large file is not counted")
+        #expect(rig.lastRequest?.reason == .watch(folder: "~/.aws", groups: ["aws"], plainFiles: 2, plainPaths: ["~/.aws/.env", "~/.aws/config"]))
         #expect(await rig.readable("~/.aws/config") == config)
 
         #expect(rig.auditEvents("folder_watch").first?["file"] == .string("~/.aws"))
@@ -478,6 +478,7 @@ extension ControlRig {
 
         rig.unlocker.set(.refuse(.denied))
         #expect(isErrorCode(await rig.call(.unprotect(selection: FileSelection(paths: ["~/.aws"]))), .denied))
+        #expect(rig.lastRequest?.foldersToUnwatch == ["~/.aws"])
         #expect(rig.volume.catalog.folders.map(\.path) == ["~/.aws"])
         #expect(rig.entries.count == 2)
         #expect(isSymlink(rig.root.appending(path: ".aws/config")))

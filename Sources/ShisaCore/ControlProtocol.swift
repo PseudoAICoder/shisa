@@ -618,7 +618,7 @@ public enum Reason: Codable, Equatable, Sendable {
     case open
     case approve
     case unprotect
-    case run(commandLine: [String])
+    case run(commandLine: [String], endOnLock: Bool? = nil)
     case update
     /// Make plain files the new content of protected files. `revived` are the IDs of the deleted files among them: they
     /// become active again and go back in their groups.
@@ -630,7 +630,7 @@ public enum Reason: Codable, Equatable, Sendable {
     case addToGroup(group: String)
     /// Take protected files out of a group.
     case removeFromGroup(group: String)
-    case deleteGroup(group: String)
+    case deleteGroup(group: String, deletedFiles: [String]? = nil, folders: [String]? = nil)
     /// Mark a group, so that its files unlock together. `ApprovalRequest.files` are its active files, possibly none.
     case markGroup(group: String)
     /// Remove the mark of a group. `ApprovalRequest.files` are its active files, possibly none.
@@ -640,7 +640,8 @@ public enum Reason: Codable, Equatable, Sendable {
     case protectFile(path: String, groups: [String])
     /// Watch `folder`, protect the `plainFiles` plain files in it, and give `groups` to them and to the protected files in
     /// it. `ApprovalRequest.files` are the protected files in it that are not in all of `groups` yet, possibly none.
-    case watch(folder: String, groups: [String], plainFiles: Int)
+    /// `plainPaths` lists the plain files when the request supplies their paths.
+    case watch(folder: String, groups: [String], plainFiles: Int, plainPaths: [String]? = nil)
     /// Protect new plain files that the watched `folder` found, at `paths`, and put them in `groups`, possibly none.
     /// `ApprovalRequest.files` is empty: the files have no IDs yet.
     case protectNewFiles(folder: String, paths: [String], groups: [String])
@@ -679,14 +680,18 @@ public struct ApprovalRequest: Codable, Equatable, Sendable {
     public let reason: Reason
     public let requestedSeconds: Int
     public let created: Date
+    /// Folder watches that the same unprotect approval stops.
+    public let foldersToUnwatch: [String]?
 
-    public init(id: UUID = UUID(), files: [FileRef], companions: Companions = .none, reason: Reason, requestedSeconds: Int, created: Date) {
+    public init(id: UUID = UUID(), files: [FileRef], companions: Companions = .none, reason: Reason, requestedSeconds: Int,
+                created: Date, foldersToUnwatch: [String]? = nil) {
         self.id = id
         self.files = files
         self.companions = companions
         self.reason = reason
         self.requestedSeconds = requestedSeconds
         self.created = created
+        self.foldersToUnwatch = foldersToUnwatch
     }
 
     /// `files` and then the companions: every file that the request unlocks.

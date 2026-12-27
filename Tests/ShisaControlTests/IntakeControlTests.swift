@@ -274,7 +274,7 @@ import Testing
         link(key.path(percentEncoded: false), rig.root.appending(path: ".aws/key").path(percentEncoded: false))
         try rig.write(sampleContent(4), ".aws/config")
         let report = try #require(await rig.watch(".aws"))
-        #expect(rig.lastRequest?.reason == .watch(folder: "~/.aws", groups: [], plainFiles: 1))
+        #expect(rig.lastRequest?.reason == .watch(folder: "~/.aws", groups: [], plainFiles: 1, plainPaths: ["~/.aws/config"]))
         #expect(report.protected.map(\.displayPath) == ["~/.aws/config"])
         #expect(report.skipped.map(\.reason) == [.hardLinked])
         #expect(try Data(contentsOf: key) == content, "the shared content is not zeroed")
@@ -294,7 +294,7 @@ import Testing
         chmod(locked.path(percentEncoded: false), 0)
         defer { chmod(locked.path(percentEncoded: false), 0o600) }
         _ = try #require(await rig.watch(".aws"))
-        #expect(rig.lastRequest?.reason == .watch(folder: "~/.aws", groups: [], plainFiles: 1))
+        #expect(rig.lastRequest?.reason == .watch(folder: "~/.aws", groups: [], plainFiles: 1, plainPaths: ["~/.aws/config"]))
     }
 
     @Test func protectRefusesAPathItCannotProtectBeforeThePrompt() async throws {

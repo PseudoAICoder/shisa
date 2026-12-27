@@ -7,14 +7,12 @@ import ShisaCore
 
 /// Gives each session event to a handler on `queue`, from `start` to `cancel`. Both run on the main thread.
 final class SessionMonitor {
-    static let screenLockedNotification = Notification.Name("com.apple.screenIsLocked")
-
     private var distributed: (any NSObjectProtocol)?
     private var workspace: [any NSObjectProtocol] = []
     private var sources: [any DispatchSourceProtocol] = []
 
     init(queue: DispatchQueue, _ handle: @escaping @Sendable (SessionEvent) -> Void) {
-        distributed = DistributedNotificationCenter.default().addObserver(forName: Self.screenLockedNotification, object: nil, queue: nil) { _ in
+        distributed = DistributedNotificationCenter.default().addObserver(forName: ScreenSession.lockedNotification, object: nil, queue: nil) { _ in
             queue.async { handle(.screenLock) }
         }
         let observed: [(Notification.Name, SessionEvent)] = [
@@ -47,7 +45,7 @@ final class SessionMonitor {
 enum ScreenLockWatch {
     static func start(_ changed: @escaping @Sendable (Bool) -> Void) {
         changed(ScreenSession.isLocked)
-        for (name, locked) in [(SessionMonitor.screenLockedNotification, true), (ScreenUnlock.unlockedNotification, false)] {
+        for (name, locked) in [(ScreenSession.lockedNotification, true), (ScreenUnlock.unlockedNotification, false)] {
             _ = DistributedNotificationCenter.default().addObserver(forName: name, object: nil, queue: nil) { _ in changed(locked) }
         }
     }
@@ -64,21 +62,24 @@ enum MainRunLoop {
         let worker = Thread {
             let value = body()
             completion.result.withLock { $0 = value }
-            CFRunLoopStop(CFRunLoopGetMain())
+            DispatchQueue.main.async {
+                NSApp.stop(nil)
+                if let wake = NSEvent.otherEvent(with: .applicationDefined, location: .zero, modifierFlags: [],
+                                                 timestamp: 0, windowNumber: 0, context: nil, subtype: 0, data1: 0, data2: 0) {
+                    NSApp.postEvent(wake, atStart: true)
+                }
+            }
         }
         worker.name = "shisad.serve"
         worker.stackSize = 8 << 20
-        let poll = Timer(timeInterval: 0.25, repeats: true) { _ in
-            if completion.result.withLock({ $0 }) != nil { CFRunLoopStop(CFRunLoopGetMain()) }
-        }
-        RunLoop.main.add(poll, forMode: .common)
-        worker.start()
-        while true {
-            if let value = completion.result.withLock({ $0 }) {
-                poll.invalidate()
-                return value
-            }
-            CFRunLoopRun()
+        return MainActor.assumeIsolated {
+            let application = NSApplication.shared
+            application.setActivationPolicy(.accessory)
+            worker.start()
+            repeat {
+                application.run()
+                if let value = completion.result.withLock({ $0 }) { return value }
+            } while true
         }
     }
 }
