@@ -1,9 +1,13 @@
+import AppKit
 import LocalAuthentication
 import LocalAuthenticationEmbeddedUI
 import ShisaCore
 import SwiftUI
 
 struct ApprovalView: View {
+    private static let shisaIcon = Bundle.main.url(forResource: "AppIcon", withExtension: "icns")
+        .flatMap { NSImage(contentsOf: $0) }
+
     let presentation: ApprovalPresentation
     let context: LAContext?
     let fallback: () -> Void
@@ -12,10 +16,13 @@ struct ApprovalView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             HStack(spacing: 12) {
-                Image(systemName: presentation.destructive ? "exclamationmark.triangle.fill" : "lock.shield.fill")
-                    .font(.system(size: 30))
-                    .foregroundStyle(presentation.destructive ? Color.red : Color.accentColor)
-                    .accessibilityHidden(true)
+                if let icon = Self.shisaIcon {
+                    Image(nsImage: icon)
+                        .resizable()
+                        .scaledToFit()
+                        .frame(width: 44, height: 44)
+                        .accessibilityHidden(true)
+                }
                 VStack(alignment: .leading, spacing: 3) {
                     Text("Shisa").foregroundStyle(.secondary).font(.subheadline)
                     Text(verbatim: presentation.title).font(.title2.bold())
@@ -35,9 +42,15 @@ struct ApprovalView: View {
                 .overlay(RoundedRectangle(cornerRadius: 10).stroke(.separator))
             }
             if let warning = presentation.warning {
-                Text(verbatim: warning)
-                    .foregroundStyle(presentation.destructive ? Color.red : Color.primary)
-                    .fixedSize(horizontal: false, vertical: true)
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    if presentation.destructive {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .accessibilityHidden(true)
+                    }
+                    Text(verbatim: warning)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .foregroundStyle(presentation.destructive ? Color.red : Color.primary)
             }
             Divider()
             HStack(spacing: 10) {
