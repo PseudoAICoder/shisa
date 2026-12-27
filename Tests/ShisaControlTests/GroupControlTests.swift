@@ -38,16 +38,26 @@ extension ControlRig {
     @Test func deletingAGroupRequiresApprovalAndKeepsFilesProtected() async throws {
         let rig = try ControlRig()
         let file = try await rig.setUpProtected("a", sampleContent(5), groups: ["aws", "other"])
+        let deleted = try await rig.setUpProtected("b", sampleContent(5), groups: ["aws"])
+        guard case .entry = await rig.call(.delete(.id(deleted.id))) else {
+            Issue.record("File deletion failed")
+            return
+        }
+        _ = try rig.folder("watched")
+        _ = try #require(await rig.watch("watched", groups: ["aws"]))
         _ = await rig.mark("aws")
         let request = ControlRequest.groupDelete(group: "aws")
         rig.unlocker.set(.refuse(.denied))
         #expect(isErrorCode(await rig.call(request), .denied))
         #expect(rig.volume.catalog.isMarked("aws"))
         #expect(rig.groups(of: file) == ["aws", "other"])
-        #expect(rig.lastRequest?.reason == .deleteGroup(group: "aws"))
+        #expect(rig.lastRequest?.reason == .deleteGroup(group: "aws", deletedFiles: [deleted.path], folders: ["~/watched"]))
+        #expect(rig.lastRequest?.files.map(\.id) == [file.id])
         rig.unlocker.set(.approve)
         guard case .ok = await rig.call(request) else { Issue.record("Group deletion failed"); return }
         #expect(rig.groups(of: file) == ["other"])
+        #expect(rig.groups(of: deleted).isEmpty)
+        #expect(rig.volume.catalog.folder(path: "~/watched")?.groups == [])
         #expect(rig.volume.catalog.groupNames == ["other"])
         #expect(rig.auditEvents("group_delete").count == 1)
     }
@@ -439,7 +449,7 @@ extension ControlRig {
         #expect(report.folder.groups == ["dev", "ops"])
         #expect(rig.groups(of: entry) == ["dev", "old", "ops"])
         let request = try #require(rig.lastRequest)
-        #expect(rig.unlocker.callCount == 1 && request.reason == .watch(folder: "~/\(folder)", groups: ["dev", "ops"], plainFiles: 0))
+        #expect(rig.unlocker.callCount == 1 && request.reason == .watch(folder: "~/\(folder)", groups: ["dev", "ops"], plainFiles: 0, plainPaths: []))
         #expect(PromptText.reason(for: request) == "watch ~/\(folder) and put its 1 protected file in the groups dev, ops")
         #expect(rig.auditEvents("group_add").count == 2)
         #expect(rig.auditEvents("folder_watch").first?["groups"] == .array([.string("dev"), .string("ops")]))
@@ -482,7 +492,8 @@ extension ControlRig {
         #expect(rig.groups(of: protected).isEmpty)
         #expect(rig.volume.catalog.activeLink(path: "~/.aws/config") == nil, "nothing was taken in")
         let refused = try #require(rig.lastRequest)
-        #expect(refused.reason == .watch(folder: "~/.aws", groups: ["aws"], plainFiles: 1) && refused.files.map(\.id) == [protected.id])
+        #expect(refused.reason == .watch(folder: "~/.aws", groups: ["aws"], plainFiles: 1, plainPaths: ["~/.aws/config"]))
+        #expect(refused.files.map(\.id) == [protected.id])
 
         rig.unlocker.set(.approve)
         let calls = rig.unlocker.callCount

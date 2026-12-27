@@ -95,7 +95,7 @@ struct RunCommand: DocumentedCommand {
     static let doc = CommandDoc(
         details: [
             "The command gets standard input, output, error and the environment of shisa, and the signals that shisa gets. The approval ends when the command exits, at the time cap, or with `shisa lock`.",
-            "A file in a group that is marked to unlock together brings the other active files of that group into the same approval (see `shisa group`). The prompt names one total of files.",
+            "A file in a group that is marked to unlock together brings the other active files of that group into the same approval (see `shisa group`). The Shisa dialog lists the requested files and the other files that unlock with them.",
             "A command can exit with any code, also with one that shisa uses. Add --json to tell them apart: when shisa fails before the command starts, or cannot start it, standard error has one shisa.error/1 line. With no such line, the exit code is the command's.",
         ],
         changes: "makes the files readable while the command runs.",

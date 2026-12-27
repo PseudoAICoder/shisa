@@ -22,12 +22,10 @@ public struct SecureEnclaveEpochKeys: EpochKeyProvider {
 
     public func unlock(old: DeviceKeyBlobs, new: DeviceKeyBlobs, reason: String) async -> EpochUnlockResult {
         let context = AuthenticationContext(reason: reason, allowsInteraction: true)
-        let result = await withCheckedContinuation { continuation in
-            context.evaluate { continuation.resume(returning: $0) }
-        }
-        guard result == .approved else {
+        let result = await context.authenticate(.epoch(reason: reason))
+        guard result == .approved, !Task.isCancelled else {
             context.invalidate()
-            return .refused("\(result)")
+            return .refused(Task.isCancelled ? "cancelled" : "\(result)")
         }
         do {
             let oldKeys = try context.loadKeys(blobs: old)

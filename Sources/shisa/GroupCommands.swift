@@ -19,7 +19,7 @@ struct GroupCommand: DocumentedCommand {
     static let doc = CommandDoc(
         details: [
             "A file can be in any number of groups. `shisa approve -g GROUP` and `shisa run -g GROUP` name every file of a group. Give groups to a new file with `shisa protect PATH -g GROUP`, and to files that are already protected with `shisa group add`.",
-            "A group can be marked to unlock together (`shisa group set GROUP --unlock-together`). Then one approval of a file in the group also unlocks the other active files of the group: the Touch ID prompt on open, `shisa approve` and `shisa run`. The open prompt names the other files when there are at most 3, and their number when there are more. Only the marked groups of the file itself count; the other groups of those files do not.",
+            "A group can be marked to unlock together (`shisa group set GROUP --unlock-together`). Then one approval of a file in the group also unlocks the other active files of the group: the Touch ID prompt on open, `shisa approve` and `shisa run`. The Shisa dialog lists the requested files and the other files that unlock with them. Only the marked groups of the file itself count; the other groups of those files do not.",
             "Each change to a group asks for Touch ID first: `shisa group add`, `shisa group remove`, `shisa group delete`, `shisa group set`, `shisa protect` of a file or a folder, a new file of a watched folder, and `shisa undelete`. A refused prompt changes nothing. A request that changes nothing asks for nothing.",
         ],
         changes: "see each subcommand.",
@@ -42,7 +42,7 @@ struct GroupAddCommand: VaultCommand {
     static let doc = CommandDoc(
         details: [
             "Each PATH must be a protected file. A file that is already in the group stays as it is.",
-            "A file in a group unlocks with the other files of the group when the group is marked to unlock together, now or later. So Shisa asks for Touch ID before it adds a file, also when the group is not marked. The prompt names the file, or the number of files. A refused prompt changes nothing. When all files are already in the group, there is no prompt.",
+            "A file in a group unlocks with the other files of the group when the group is marked to unlock together, now or later. So Shisa asks for Touch ID before it adds a file, also when the group is not marked. The Shisa dialog lists the files and the group. A refused prompt changes nothing. When all files are already in the group, there is no prompt.",
         ],
         changes: "puts the files in the group.",
         person: PersonStep(action: "Approve with Touch ID when a file is not in the group yet.", enforcedBy: "Touch ID"),
@@ -74,7 +74,7 @@ struct GroupRemoveCommand: VaultCommand {
     static let doc = CommandDoc(
         details: [
             "Each PATH must be a protected file. The files stay protected. The group's mark stays, also when the group has no files left.",
-            "Shisa asks for Touch ID before it takes a file out of the group. The prompt names the file, or the number of files. A refused prompt changes nothing. When none of the files is in the group, there is no prompt.",
+            "Shisa asks for Touch ID before it takes a file out of the group. The Shisa dialog lists the files and the group. A refused prompt changes nothing. When none of the files is in the group, there is no prompt.",
         ],
         changes: "takes the files out of the group.",
         person: PersonStep(action: "Approve with Touch ID when a file is in the group.", enforcedBy: "Touch ID"),

@@ -452,7 +452,7 @@ package final class ControlHandler: ControlRequestHandling {
         let url = paths.expand(path)
         let tilde = try store.checkNewFolder(url)
         let shown = plainFiles(in: url)
-        let approved = try approveWatching(tilde, groups: groups, plainFiles: shown.count, peer: peer)
+        let approved = try approveWatching(tilde, groups: groups, plainPaths: shown.keys.sorted(), peer: peer)
         let report: FolderReport
         do {
             mutation.lock()
@@ -772,7 +772,8 @@ package final class ControlHandler: ControlRequestHandling {
                     + "to stop watching and unprotect all its files, or move the file out of the folder first")
             }
         }
-        let session = try requireApproval(targets, reason: .unprotect, seconds: 1, source: "unprotect", peer: peer)
+        let session = try requireApproval(targets, reason: .unprotect, seconds: 1, source: "unprotect",
+                                          foldersToUnwatch: stopping.isEmpty ? nil : stopping.map(\.path), peer: peer)
         mutation.lock()
         defer { mutation.unlock() }
         try unwatch(stopping)
@@ -928,7 +929,7 @@ package final class ControlHandler: ControlRequestHandling {
     @discardableResult
     func requireApproval(
         _ targets: [Target], companions expansion: Expansion = .none, reason: Reason, seconds: Int, source: String,
-        subject: String? = nil, context: [String: JSONValue] = [:], peer: (any ControlPeer)?
+        subject: String? = nil, context: [String: JSONValue] = [:], foldersToUnwatch: [String]? = nil, peer: (any ControlPeer)?
     ) throws -> any UnlockSession {
         let audited = Unlocking.all(targets, expansion)
         @Sendable func record(_ event: AuditEvent, _ fields: [String: JSONValue]) {
@@ -940,7 +941,7 @@ package final class ControlHandler: ControlRequestHandling {
             for unlocking in audited { audit.record(event, file: unlocking.target.path, unlocking.fields(fields)) }
         }
         let request = ApprovalRequest(files: targets.map(\.reference), companions: expansion.companions, reason: reason,
-                                      requestedSeconds: seconds, created: Date())
+                                      requestedSeconds: seconds, created: Date(), foldersToUnwatch: foldersToUnwatch)
         let outcome: UnlockOutcome = unlocker.screenLocked ? .refused(.screenLocked) : awaitUnlock(request, peer: peer) {
             record(.prompt, ["source": .string(source)])
         }

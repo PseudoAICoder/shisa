@@ -63,7 +63,7 @@ public struct UninstallView: View {
             HStack {
                 if model.phase == .restoring || model.phase == .removing {
                     ProgressView().controlSize(.small)
-                    Text(model.phase == .restoring ? "Answer the Touch ID dialog." : "Enter the administrator password in the dialog of macOS.")
+                    Text(model.phase == .restoring ? "Review the request in the Shisa approval window." : "Enter the administrator password when macOS asks for it.")
                         .foregroundStyle(.secondary)
                 }
                 Spacer()

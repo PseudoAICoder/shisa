@@ -112,14 +112,19 @@ extension ControlHandler {
         let before = volume.catalog
         guard before.groupNames.contains(group) else { return .ok }
         let targets = before.activeMembers(of: group).map { target($0, link: before.links(of: $0.id).first) }
-        try requireApproval(targets, reason: .deleteGroup(group: group), seconds: 0, source: "group",
+        let deletedFiles = before.members(of: group).filter { $0.state == .deleted }
+            .map { target($0, link: before.links(of: $0.id).first).path }
+        let folders = before.folders.filter { $0.groups.contains(group) }
+        let reason = Reason.deleteGroup(group: group, deletedFiles: deletedFiles.isEmpty ? nil : deletedFiles,
+                                        folders: folders.isEmpty ? nil : folders.map(\.path))
+        try requireApproval(targets, reason: reason, seconds: 0, source: "group",
                             context: ["group": .string(group)], peer: peer)
         mutation.lock()
         defer { mutation.unlock() }
         let current = volume.catalog
         guard before.members(of: group) == current.members(of: group),
               before.group(named: group) == current.group(named: group),
-              before.folders.filter({ $0.groups.contains(group) }) == current.folders.filter({ $0.groups.contains(group) })
+              folders == current.folders.filter({ $0.groups.contains(group) })
         else { throw changedDuringPrompt([group]) }
         try store.database.deleteGroup(group)
         try refreshCatalog()
@@ -171,11 +176,12 @@ extension ControlHandler {
         }
     }
 
-    /// Asks for Touch ID before `folder` is watched: its `plainFiles` plain files are protected, and `groups` go to them and
+    /// Asks for Touch ID before `folder` is watched: the files at `plainPaths` are protected, and `groups` go to them and
     /// to the protected files in it. Returns the group joins that the person approved.
-    func approveWatching(_ folder: String, groups: [String], plainFiles: Int, peer: any ControlPeer) throws -> Set<Joining> {
+    func approveWatching(_ folder: String, groups: [String], plainPaths: [String], peer: any ControlPeer) throws -> Set<Joining> {
         let asked = joining(groups, filesIn: folder)
-        try requireApproval(asked.map(\.target), reason: .watch(folder: folder, groups: groups, plainFiles: plainFiles), seconds: 0,
+        let reason = Reason.watch(folder: folder, groups: groups, plainFiles: plainPaths.count, plainPaths: plainPaths)
+        try requireApproval(asked.map(\.target), reason: reason, seconds: 0,
                             source: "folder", subject: folder,
                             context: groups.isEmpty ? [:] : ["groups": .array(groups.map(JSONValue.string))], peer: peer)
         return Self.keys(asked)

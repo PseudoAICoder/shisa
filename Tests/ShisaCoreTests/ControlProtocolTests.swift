@@ -203,13 +203,17 @@ import Testing
         #expect(try ShisaJSON.decoder().decode(ApprovalRequest.self, from: data) == request)
         let groupChanges: [Reason] = [.addToGroup(group: "aws"), .removeFromGroup(group: "aws"), .markGroup(group: "aws"),
                                       .unmarkGroup(group: "aws"), .protectFile(path: "~/key", groups: ["aws", "gcp"]),
-                                      .watch(folder: "~/deploy", groups: ["aws"], plainFiles: 2), .replaceEmptyVault,
+                                      .watch(folder: "~/deploy", groups: ["aws"], plainFiles: 2),
+                                      .watch(folder: "~/deploy", groups: ["aws"], plainFiles: 1, plainPaths: ["~/deploy/a"]), .replaceEmptyVault,
                                       .undelete(groups: ["aws"]),
                                       .protectNewFiles(folder: "~/deploy", paths: ["~/deploy/a"], groups: [])]
         for reason in groupChanges {
             let changed = ApprovalRequest(files: [], reason: reason, requestedSeconds: 0, created: Self.until)
             #expect(try ShisaJSON.decoder().decode(ApprovalRequest.self, from: ShisaJSON.encoder().encode(changed)) == changed)
         }
+        let unprotect = ApprovalRequest(files: request.files, reason: .unprotect, requestedSeconds: 1, created: Self.until,
+                                       foldersToUnwatch: ["~/.aws"])
+        #expect(try ShisaJSON.decoder().decode(ApprovalRequest.self, from: ShisaJSON.encoder().encode(unprotect)) == unprotect)
 
         struct Stub: Approver {
             func approve(_ request: ApprovalRequest) async -> ApprovalResult {

@@ -258,7 +258,7 @@ targets:
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         CFBundleIconFile: AppIcon
-        LSBackgroundOnly: true
+        LSUIElement: true
         ShisaSecurityEpoch: $(SHISA_EPOCH)
         ShisaPreviousSecurityEpoch: $(SHISA_PREVIOUS_EPOCH)
     settings:

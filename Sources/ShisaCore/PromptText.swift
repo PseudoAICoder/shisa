@@ -36,7 +36,7 @@ public enum PromptText {
             return "add \(pathOrCount(request.files)) to \(groupNames([group]))"
         case .removeFromGroup(let group):
             return "remove \(pathOrCount(request.files)) from \(groupNames([group]))"
-        case .deleteGroup(let group):
+        case .deleteGroup(let group, _, _):
             return "delete \(groupNames([group])) and keep its files protected"
         case .markGroup(let group):
             let count = request.files.count
@@ -46,7 +46,7 @@ public enum PromptText {
             return "stop unlocking \(groupNames([group])) together"
         case .protectFile(let path, let groups):
             return "protect \(displayPath(path))" + (groups.isEmpty ? "" : " and add it to \(groupNames(groups))")
-        case .watch(let folder, let groups, let plainFiles):
+        case .watch(let folder, let groups, let plainFiles, _):
             return watching(displayPath(folder), groups: groups, plainFiles: plainFiles, protectedFiles: request.files.count)
         case .protectNewFiles(let folder, let paths, let groups):
             return "protect \(newFiles(paths, in: folder))" + (groups.isEmpty ? "" : " and add \(paths.count == 1 ? "it" : "them") to \(groupNames(groups))")
@@ -154,9 +154,8 @@ public enum PromptText {
     }
 
     static func commandName(_ commandLine: [String]) -> String {
-        guard let program = commandLine.first, !program.isEmpty else { return "a command" }
-        let name = URL(filePath: program).lastPathComponent
-        return clean(name.isEmpty ? program : name)
+        guard let program = commandLine.first, let name = program.split(separator: "/").last else { return "a command" }
+        return clean(String(name))
     }
 
     static func duration(seconds: Int) -> String {
