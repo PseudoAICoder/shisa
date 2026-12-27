@@ -8,6 +8,7 @@ struct SettingsDial: NSViewRepresentable {
     let savedSeconds: Int
     let maximum: Int
     let revision: UInt
+    let animateRestore: Bool
     let begin: () -> UInt
     let change: (Int) -> Void
     @Environment(\.isEnabled) private var enabled
@@ -18,7 +19,7 @@ struct SettingsDial: NSViewRepresentable {
 
     func updateNSView(_ view: DialView, context: Context) {
         view.configure(title: title, seconds: seconds, defaultSeconds: defaultSeconds, savedSeconds: savedSeconds,
-                       maximum: maximum, revision: revision,
+                       maximum: maximum, revision: revision, animateRestore: animateRestore,
                        enabled: enabled, begin: begin, change: change)
     }
 
@@ -50,8 +51,10 @@ struct SettingsDial: NSViewRepresentable {
         override var focusRingMaskBounds: NSRect { bounds.insetBy(dx: 1, dy: 2) }
 
         func configure(title: String, seconds: Int, defaultSeconds: Int, savedSeconds: Int,
-                       maximum: Int, revision: UInt, enabled: Bool,
+                       maximum: Int, revision: UInt, animateRestore: Bool, enabled: Bool,
                        begin: @escaping () -> UInt, change: @escaping (Int) -> Void) {
+            let restoring = animateRestore && revision != self.revision && self.enabled && enabled
+            let displayed = Double(self.seconds) + offset
             if revision != self.revision || seconds != self.seconds || !enabled { stop() }
             let cursorChanged = self.enabled != enabled
             self.revision = revision
@@ -72,6 +75,7 @@ struct SettingsDial: NSViewRepresentable {
             setAccessibilityMinValue(1)
             setAccessibilityMaxValue(maximum)
             setAccessibilityEnabled(enabled)
+            if restoring { settle(.restoring(from: displayed, to: seconds)) }
             needsDisplay = true
         }
 
@@ -137,16 +141,20 @@ struct SettingsDial: NSViewRepresentable {
         }
 
         private func settle() {
+            settle(DialSettle(displacement: motion.remainder, velocity: motion.springVelocity))
+        }
+
+        private func settle(_ spring: DialSettle) {
             scrollEnd?.invalidate()
             scrollEnd = nil
             trackingScroll = false
             guard !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion,
-                  abs(motion.remainder) > 0.001 || abs(motion.springVelocity) > 0.01 else {
+                  abs(spring.displacement) > 0.001 || abs(spring.velocity) > 0.01 else {
                 stop()
                 return
             }
-            visualOffset = motion.remainder
-            settling = DialSettle(displacement: visualOffset, velocity: motion.springVelocity)
+            visualOffset = spring.displacement
+            settling = spring
             animate()
         }
 

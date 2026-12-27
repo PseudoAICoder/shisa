@@ -95,6 +95,11 @@ struct DialSettle {
     let displacement: Double
     let velocity: Double
 
+    static func restoring(from displayed: Double, to seconds: Int) -> Self {
+        let distance = displayed - Double(seconds)
+        return Self(displacement: min(max(distance, -5), 5), velocity: 0)
+    }
+
     func offset(at elapsed: TimeInterval) -> Double {
         guard elapsed < Self.duration else { return 0 }
         let frequency = 28.0

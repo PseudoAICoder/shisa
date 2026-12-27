@@ -68,6 +68,7 @@ final class SettingsModel {
 
     var gateMode = Config().gateMode
     var durations: [SettingsDuration: String] = [:]
+    private(set) var animateDialRestore = false
     private(set) var dialRevision: UInt = 0
     private(set) var isBusy = false
     private(set) var issue: Issue?
@@ -135,22 +136,24 @@ final class SettingsModel {
 
     @discardableResult
     func stopDials() -> UInt {
+        animateDialRestore = false
         dialRevision &+= 1
         return dialRevision
     }
 
     func restoreDefaults() {
-        restore(Config())
+        restore(Config(), animated: true)
     }
 
     func discardEdits() {
         guard let saved else { return }
-        restore(saved.config)
+        restore(saved.config, animated: true)
         if issue == .save { issue = needsApply ? .apply : nil }
     }
 
-    private func restore(_ config: Config) {
+    private func restore(_ config: Config, animated: Bool = false) {
         stopDials()
+        animateDialRestore = animated
         gateMode = config.gateMode
         durations = Dictionary(uniqueKeysWithValues: SettingsDuration.allCases.map { ($0, String(config[keyPath: $0.field])) })
     }

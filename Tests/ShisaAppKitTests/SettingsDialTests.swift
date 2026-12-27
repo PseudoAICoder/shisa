@@ -2,6 +2,17 @@ import Testing
 @testable import ShisaAppKit
 
 @Suite struct SettingsDialTests {
+    @Test func restoringUsesTheDisplayedPositionAndBoundsLargeJumps() {
+        let small = DialSettle.restoring(from: 58.5, to: 60)
+        #expect(small.offset(at: 0) == -1.5)
+        #expect(small.offset(at: 0.12) > 0)
+        #expect(small.offset(at: DialSettle.duration) == 0)
+        let large = DialSettle.restoring(from: 86_400, to: 1)
+        #expect(large.offset(at: 0) == 5)
+        #expect(large.offset(at: 0.12) < 0)
+        #expect(DialSettle.restoring(from: 60, to: 60).offset(at: 0.1) == 0)
+    }
+
     @Test func slowReleaseSnapsToNearestSecondWithoutChangingValueDuringBounce() {
         for direction in [-1.0, 1.0] {
             var motion = SettingsDialMotion()
