@@ -234,7 +234,7 @@ struct SettingsDial: NSViewRepresentable {
                 let value = seconds + delta
                 let inRange = (1...maximum).contains(value)
                 let opacity = (enabled ? 0.78 : 0.20) * depth * depth * depth
-                if !inRange || depth < 0.60 {
+                if !inRange {
                     let diameter = 1.2 + 0.55 * depth
                     NSColor.labelColor.withAlphaComponent((enabled ? 0.50 : 0.20) * depth).setFill()
                     NSBezierPath(ovalIn: NSRect(x: x - diameter / 2, y: frame.midY - diameter / 2,
