@@ -77,6 +77,31 @@ import Testing
         #expect(motion.coast(for: 0.1, seconds: end, maximum: 86_400) == end)
     }
 
+    @Test(arguments: [-1.0, 1.0])
+    func trackpadImpactBouncesWithoutChangingTheLimit(_ direction: Double) {
+        var motion = SettingsDialMotion()
+        let limit = direction < 0 ? 1 : 30
+        let seconds = motion.scroll(120 * direction, at: 1, seconds: 15, maximum: 30)
+        #expect(seconds == limit)
+        #expect(!motion.isCoasting)
+        let spring = DialSettle(displacement: motion.remainder, velocity: motion.springVelocity)
+        #expect(spring.offset(at: 0) == 0)
+        #expect(spring.offset(at: 0.05) * direction > 1)
+        #expect(spring.offset(at: 0.17) * direction < 0)
+        #expect(spring.offset(at: DialSettle.duration) == 0)
+        #expect(motion.coast(for: 1, seconds: seconds, maximum: 30) == limit)
+        #expect(motion.scroll(-6 * direction, at: 2, seconds: limit, maximum: 30) == limit - Int(direction))
+        #expect(motion.impactVelocity == nil)
+    }
+
+    @Test func dragImpactDoesNotRestartMomentumOnRelease() {
+        var motion = SettingsDialMotion()
+        #expect(motion.drag(-60, at: 1, seconds: 29, maximum: 30) == 30)
+        motion.release(at: 1.01)
+        #expect(!motion.isCoasting)
+        #expect(motion.springVelocity > 0)
+    }
+
     @Test func coastStopsAtBothBounds() {
         var increasing = SettingsDialMotion()
         let value = increasing.drag(-12, at: 0, seconds: 86_380, maximum: 86_400)
@@ -84,6 +109,7 @@ import Testing
         #expect(increasing.isCoasting)
         #expect(increasing.coast(for: 1, seconds: value, maximum: 86_400) == 86_400)
         #expect(!increasing.isCoasting)
+        #expect(increasing.springVelocity > 0)
 
         var decreasing = SettingsDialMotion()
         let next = decreasing.drag(12, at: 0, seconds: 21, maximum: 86_400)
@@ -91,6 +117,7 @@ import Testing
         #expect(decreasing.isCoasting)
         #expect(decreasing.coast(for: 1, seconds: next, maximum: 86_400) == 1)
         #expect(!decreasing.isCoasting)
+        #expect(decreasing.springVelocity < 0)
     }
 
     @Test func dragCanReverseImmediatelyAtAnIntBound() {

@@ -141,12 +141,12 @@ struct SettingsDial: NSViewRepresentable {
             scrollEnd = nil
             trackingScroll = false
             guard !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion,
-                  abs(motion.remainder) > 0.001 || abs(motion.velocity) > 0.01 else {
+                  abs(motion.remainder) > 0.001 || abs(motion.springVelocity) > 0.01 else {
                 stop()
                 return
             }
             visualOffset = motion.remainder
-            settling = DialSettle(displacement: visualOffset, velocity: min(max(motion.velocity, -18), 18))
+            settling = DialSettle(displacement: visualOffset, velocity: motion.springVelocity)
             animate()
         }
 
@@ -160,6 +160,8 @@ struct SettingsDial: NSViewRepresentable {
                 super.scrollWheel(with: event)
                 return
             }
+            let pushingPastLimit = (delta > 0 && seconds == 1) || (delta < 0 && seconds == maximum)
+            if settling != nil && pushingPastLimit && !event.phase.contains(.began) { return }
             if momentum {
                 guard trackingScroll else { return }
             } else if !trackingScroll || event.phase.contains(.began) {
@@ -169,10 +171,9 @@ struct SettingsDial: NSViewRepresentable {
 
             let next = motion.scroll(-delta, at: event.timestamp, seconds: seconds, maximum: maximum)
             update(next)
-            let atBound = (delta > 0 && next == 1) || (delta < 0 && next == maximum)
             scrollEnd?.invalidate()
             scrollEnd = nil
-            if (momentum && atBound) || event.phase.contains(.cancelled)
+            if motion.impactVelocity != nil || event.phase.contains(.cancelled)
                 || event.momentumPhase.contains(.ended) || event.momentumPhase.contains(.cancelled) {
                 settle()
             } else if !momentum && (event.phase.isEmpty || event.phase.contains(.ended)) {

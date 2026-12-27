@@ -11,6 +11,12 @@ struct SettingsDialMotion {
     private(set) var remainder = 0.0
     private(set) var isCoasting = false
     private(set) var velocity = 0.0
+    private(set) var impactVelocity: Double?
+
+    var springVelocity: Double {
+        impactVelocity ?? min(max(velocity, -18), 18)
+    }
+
     private var lastDragTime: TimeInterval?
     private var lastScrollTime: TimeInterval?
 
@@ -20,13 +26,14 @@ struct SettingsDialMotion {
         let speed = min(max(movement / elapsed, -Self.maximumCoastingSpeed), Self.maximumCoastingSpeed)
         velocity = velocity.sign == speed.sign ? velocity * 0.3 + speed * 0.7 : speed
         lastDragTime = time
-        return move(movement, seconds: seconds, maximum: maximum)
+        return move(movement, speed: speed, seconds: seconds, maximum: maximum)
     }
 
     mutating func scroll(_ delta: Double, at time: TimeInterval, seconds: Int, maximum: Int) -> Int {
         let elapsed = Self.elapsed(since: lastScrollTime, at: time)
         lastScrollTime = time
-        return move(Self.movement(delta, elapsed: elapsed, maximum: maximum), seconds: seconds, maximum: maximum)
+        let movement = Self.movement(delta, elapsed: elapsed, maximum: maximum)
+        return move(movement, speed: movement / elapsed, seconds: seconds, maximum: maximum)
     }
 
     mutating func release(at time: TimeInterval) {
@@ -43,8 +50,9 @@ struct SettingsDialMotion {
         guard isCoasting, elapsed.isFinite, elapsed > 0 else { return seconds }
         let decay = exp(-Self.braking * elapsed)
         let movement = velocity * (1 - decay) / Self.braking
+        let speed = velocity
         velocity *= decay
-        let next = move(movement, seconds: seconds, maximum: maximum)
+        let next = move(movement, speed: speed, seconds: seconds, maximum: maximum)
         if abs(velocity) < 1 { isCoasting = false }
         return next
     }
@@ -63,17 +71,18 @@ struct SettingsDialMotion {
         return distance * (1 + acceleration) / pointsPerSecond
     }
 
-    private mutating func move(_ movement: Double, seconds: Int, maximum: Int) -> Int {
+    private mutating func move(_ movement: Double, speed: Double, seconds: Int, maximum: Int) -> Int {
+        guard movement != 0 else { return seconds }
+        impactVelocity = nil
         let total = remainder + movement
         let rounded = total.rounded()
         let distance = abs(total - rounded) < 1e-9 ? rounded : total
-        if distance < 0, distance <= -Double(seconds - 1) {
+        if (distance < 0 && distance <= -Double(seconds - 1))
+            || (distance > 0 && distance >= Double(maximum - seconds)) {
             self = Self()
-            return 1
-        }
-        if distance > 0, distance >= Double(maximum - seconds) {
-            self = Self()
-            return maximum
+            let impulse = min(max(abs(speed), 14), 64)
+            impactVelocity = distance < 0 ? -impulse : impulse
+            return distance < 0 ? 1 : maximum
         }
         let whole = Int(distance.rounded(.toNearestOrEven))
         remainder = distance - Double(whole)
