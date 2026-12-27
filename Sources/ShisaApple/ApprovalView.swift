@@ -5,6 +5,7 @@ import ShisaCore
 import SwiftUI
 
 struct ApprovalView: View {
+    private static let iconSize: CGFloat = 44
     private static let shisaIcon = Bundle.main.url(forResource: "AppIcon", withExtension: "icns")
         .flatMap { NSImage(contentsOf: $0) }
 
@@ -22,7 +23,7 @@ struct ApprovalView: View {
                     Image(nsImage: icon)
                         .resizable()
                         .scaledToFit()
-                        .frame(width: 44, height: 44)
+                        .frame(width: Self.iconSize, height: Self.iconSize)
                         .accessibilityHidden(true)
                 }
                 VStack(alignment: .leading, spacing: 3) {
@@ -59,8 +60,8 @@ struct ApprovalView: View {
                 if let context {
                     AuthenticationIcon(context: context)
                         .saturation(appearsActive ? 1 : 0)
-                        .padding(6)
-                        .background(.white, in: Circle())
+                        .frame(width: Self.iconSize, height: Self.iconSize)
+                        .background(.white, in: Circle().inset(by: 3))
                     VStack(alignment: .leading, spacing: 3) {
                         Text("Authenticate to approve").fontWeight(.medium)
                         Button("Use System Dialog…", action: fallback).buttonStyle(.link)
@@ -179,7 +180,7 @@ private struct AuthenticationIcon: NSViewRepresentable {
     let context: LAContext
 
     func makeNSView(context: Context) -> LAAuthenticationView {
-        let view = LAAuthenticationView(context: self.context, controlSize: .regular)
+        let view = LAAuthenticationView(context: self.context, controlSize: .small)
         view.appearance = NSAppearance(named: .aqua)
         return view
     }
