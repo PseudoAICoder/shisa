@@ -1,9 +1,16 @@
+import AppKit
 import LocalAuthentication
 import LocalAuthenticationEmbeddedUI
 import ShisaCore
 import SwiftUI
 
 struct ApprovalView: View {
+    private static let iconSize: CGFloat = 44
+    private static let shisaIcon = Bundle.main.url(forResource: "AppIcon", withExtension: "icns")
+        .flatMap { NSImage(contentsOf: $0) }
+
+    @Environment(\.appearsActive) private var appearsActive
+
     let presentation: ApprovalPresentation
     let context: LAContext?
     let fallback: () -> Void
@@ -12,10 +19,13 @@ struct ApprovalView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             HStack(spacing: 12) {
-                Image(systemName: presentation.destructive ? "exclamationmark.triangle.fill" : "lock.shield.fill")
-                    .font(.system(size: 30))
-                    .foregroundStyle(presentation.destructive ? Color.red : Color.accentColor)
-                    .accessibilityHidden(true)
+                if let icon = Self.shisaIcon {
+                    Image(nsImage: icon)
+                        .resizable()
+                        .scaledToFit()
+                        .frame(width: Self.iconSize, height: Self.iconSize)
+                        .accessibilityHidden(true)
+                }
                 VStack(alignment: .leading, spacing: 3) {
                     Text("Shisa").foregroundStyle(.secondary).font(.subheadline)
                     Text(verbatim: presentation.title).font(.title2.bold())
@@ -35,15 +45,23 @@ struct ApprovalView: View {
                 .overlay(RoundedRectangle(cornerRadius: 10).stroke(.separator))
             }
             if let warning = presentation.warning {
-                Text(verbatim: warning)
-                    .foregroundStyle(presentation.destructive ? Color.red : Color.primary)
-                    .fixedSize(horizontal: false, vertical: true)
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    if presentation.destructive {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .accessibilityHidden(true)
+                    }
+                    Text(verbatim: warning)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .foregroundStyle(presentation.destructive ? Color.red : Color.primary)
             }
             Divider()
             HStack(spacing: 10) {
                 if let context {
                     AuthenticationIcon(context: context)
-                        .frame(width: 44, height: 44)
+                        .saturation(appearsActive ? 1 : 0)
+                        .frame(width: Self.iconSize, height: Self.iconSize)
+                        .background(.white, in: Circle().inset(by: 3))
                     VStack(alignment: .leading, spacing: 3) {
                         Text("Authenticate to approve").fontWeight(.medium)
                         Button("Use System Dialog…", action: fallback).buttonStyle(.link)
@@ -162,8 +180,14 @@ private struct AuthenticationIcon: NSViewRepresentable {
     let context: LAContext
 
     func makeNSView(context: Context) -> LAAuthenticationView {
-        LAAuthenticationView(context: self.context, controlSize: .large)
+        let view = LAAuthenticationView(context: self.context, controlSize: .small)
+        view.appearance = NSAppearance(named: .aqua)
+        return view
     }
 
     func updateNSView(_ nsView: LAAuthenticationView, context: Context) {}
+
+    func sizeThatFits(_ proposal: ProposedViewSize, nsView: LAAuthenticationView, context: Context) -> CGSize? {
+        nsView.fittingSize
+    }
 }
