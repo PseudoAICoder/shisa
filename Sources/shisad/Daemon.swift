@@ -263,7 +263,7 @@ final class Running: Sendable {
         mountPath = parent + "/" + paths.mountPoint.lastPathComponent
 
         grants = GrantTable(coolOffSeconds: config.denyCooloffSeconds)
-        let unlocker = SerialUnlocker(approval.unlocker)
+        let unlocker = SerialUnlocker(approval.unlocker) { ScreenSession.isLocked }
         gate = Gate(
             grants: grants,
             unlocker: unlocker,

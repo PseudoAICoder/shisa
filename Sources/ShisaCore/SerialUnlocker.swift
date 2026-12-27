@@ -17,7 +17,12 @@ public final class SerialUnlocker: QueuingUnlocker {
     private let base: any Unlocker
     private let state = Mutex(State())
 
-    public init(_ base: any Unlocker) {
+    private let isScreenLocked: @Sendable () -> Bool
+
+    public var screenLocked: Bool { isScreenLocked() || base.screenLocked }
+
+    public init(_ base: any Unlocker, isScreenLocked: @escaping @Sendable () -> Bool = { false }) {
+        self.isScreenLocked = isScreenLocked
         self.base = base
     }
 
@@ -26,9 +31,11 @@ public final class SerialUnlocker: QueuingUnlocker {
     }
 
     public func unlock(_ request: ApprovalRequest, onStart: @Sendable () -> Void) async -> UnlockOutcome {
+        guard !screenLocked else { return .refused(.denied) }
         guard await acquire() else { return .refused(.cancelled) }
         defer { release() }
         guard !Task.isCancelled else { return .refused(.cancelled) }
+        guard !screenLocked else { return .refused(.denied) }
         onStart()
         guard !Task.isCancelled else { return .refused(.cancelled) }
         return await base.unlock(request)

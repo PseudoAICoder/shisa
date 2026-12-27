@@ -145,6 +145,10 @@ public final class Gate: Sendable {
             audit?.record(.openServed, file: file.path)
             return .granted
         }
+        if unlocker.screenLocked {
+            audit?.record(.denied, file: file.path, ["result": .string("screen_lock")])
+            return .refused(.denied)
+        }
         if grants.inCoolOff(file.id) {
             audit?.record(.cooloffReject, file: file.path)
             return .refused(.coolOff)
@@ -313,6 +317,9 @@ public final class Gate: Sendable {
             }
             if started {
                 result = finish(outcome, file: file, companions: companions.files, settings: settings)
+            } else if case .refused(.denied) = outcome {
+                audit?.record(.denied, file: file.path, ["result": .string("screen_lock")])
+                result = .denied
             } else {
                 if pending.retry && !Task.isCancelled {
                     audit?.record(.timeout, file: file.path, ["queued": .bool(true)])

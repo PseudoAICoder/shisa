@@ -918,6 +918,10 @@ package final class ControlHandler: ControlRequestHandling {
             }
             for unlocking in audited { audit.record(event, file: unlocking.target.path, unlocking.fields(fields)) }
         }
+        guard !unlocker.screenLocked else {
+            record(.denied, ["source": .string(source), "result": .string("screen_lock")])
+            throw ControlFailure(.denied, "the screen is locked")
+        }
         record(.prompt, ["source": .string(source)])
         let request = ApprovalRequest(files: targets.map(\.reference), companions: expansion.companions, reason: reason,
                                       requestedSeconds: seconds, created: Date())

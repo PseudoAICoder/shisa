@@ -1,8 +1,16 @@
+import CoreGraphics
 import CryptoKit
 import Foundation
 import LocalAuthentication
 import ShisaCore
 import Synchronization
+
+public enum ScreenSession {
+    public static var isLocked: Bool {
+        guard let session = CGSessionCopyCurrentDictionary() as? [String: Any] else { return true }
+        return session["CGSSessionScreenIsLocked"] as? Bool == true || session[kCGSessionOnConsoleKey as String] as? Bool == false
+    }
+}
 
 /// Each local approval uses one `LAContext` whose evaluation shows
 /// the system prompt with `PromptText.reason(for:)`. On approval both device keys are loaded with that context, so every
@@ -76,6 +84,10 @@ final class AuthenticationContext: Sendable {
         context.withLock { context in
             guard let accessControl = try? DeviceKey.accessControl() else {
                 reply(.failed(message: "access control"))
+                return
+            }
+            guard !ScreenSession.isLocked else {
+                reply(.denied)
                 return
             }
             context.evaluateAccessControl(accessControl, operation: .useKeyKeyExchange, localizedReason: reason) { success, error in

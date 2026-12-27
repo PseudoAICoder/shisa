@@ -2,6 +2,7 @@ import AppKit
 import Dispatch
 import Synchronization
 import Foundation
+import ShisaApple
 import ShisaCore
 
 /// Gives each session event to a handler on `queue`, from `start` to `cancel`. Both run on the main thread.
@@ -45,8 +46,7 @@ final class SessionMonitor {
 /// Tells whether the screen is locked, from now until the process ends.
 enum ScreenLockWatch {
     static func start(_ changed: @escaping @Sendable (Bool) -> Void) {
-        let session = CGSessionCopyCurrentDictionary() as? [String: Any]
-        changed(session?["CGSSessionScreenIsLocked"] as? Bool ?? false)
+        changed(ScreenSession.isLocked)
         for (name, locked) in [(SessionMonitor.screenLockedNotification, true), (ScreenUnlock.unlockedNotification, false)] {
             _ = DistributedNotificationCenter.default().addObserver(forName: name, object: nil, queue: nil) { _ in changed(locked) }
         }

@@ -15,6 +15,8 @@ final class FakeUnlocker: Unlocker {
     }
 
     let deviceKey: SoftwareDeviceKey
+    let locked = Mutex(false)
+    var screenLocked: Bool { locked.withLock { $0 } }
     let behaviour = Mutex<Behaviour>(.approve)
     let calls = Mutex<[ApprovalRequest]>([])
     let cancelled = Mutex(false)
