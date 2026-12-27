@@ -18,6 +18,8 @@ jobs:
     name: Build and test
     runs-on: xcode-27
     timeout-minutes: 30
+    env:
+      INSTALLER_RECOVERY_SUITE: '^ShisaCLITests[.]PkgStopTests/'
     steps:
       - uses: actions/checkout@v7
         with:
@@ -27,8 +29,7 @@ jobs:
       - name: Build the Debug app
         run: tools/build/compile.sh
       - name: Run Swift package tests
-        env:
-          INSTALLER_RECOVERY_SUITE: '^ShisaCLITests[.]PkgStopTests/'
-        run: |
-          swift test --no-parallel --skip "$INSTALLER_RECOVERY_SUITE"
-          swift test --parallel --filter "$INSTALLER_RECOVERY_SUITE"
+        run: swift test --no-parallel --skip "$INSTALLER_RECOVERY_SUITE"
+      - name: Run exhaustive installer recovery tests
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        run: swift test --skip-build --parallel --filter "$INSTALLER_RECOVERY_SUITE"
