@@ -40,6 +40,23 @@ private extension ControlRig {
 }
 
 @Suite(.serialized) struct ReplacePromptTests {
+    @Test func lockedReplacementRemainsEligibleAfterUnlock() async throws {
+        let rig = try ControlRig()
+        let entry = try await rig.setUpProtected("token", sampleContent(12))
+        let rewritten = sampleContent(30)
+        try rig.replace(entry, with: rewritten)
+        let replaced = rig.settleUntilAsked([entry])
+        #expect(replaced.count == 1)
+        rig.unlocker.locked.withLock { $0 = true }
+        #expect(rig.handler.confirmReplacements(replaced).settled.isEmpty)
+        #expect(rig.unlocker.callCount == 0)
+        #expect(!rig.auditEvents("prompt").contains { $0["source"] == .string("reimport") })
+        rig.unlocker.locked.withLock { $0 = false }
+        let confirmed = rig.handler.confirmReplacements(rig.settleUntilAsked([entry]))
+        #expect(confirmed.settled.first?.outcome == .reimported)
+        #expect(try rig.vaultContent(entry) == rewritten)
+    }
+
     @Test func settlingAReplacedLinkAsksNothingAndAnApprovalReimportsIt() async throws {
         let rig = try ControlRig()
         let original = sampleContent(12)

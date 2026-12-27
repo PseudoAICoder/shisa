@@ -16,7 +16,7 @@ public enum ScreenSession {
 /// the system prompt with `PromptText.reason(for:)`. On approval both device keys are loaded with that context, so every
 /// file of the request is decrypted without another prompt. Cancelling the calling task invalidates the
 /// context, which removes the dialog from the screen.
-public struct SecureEnclaveUnlocker: Unlocker {
+public struct SecureEnclaveUnlocker: QueuingUnlocker {
     let device: DeviceKey
     let allowsInteraction: Bool
 
@@ -30,10 +30,14 @@ public struct SecureEnclaveUnlocker: Unlocker {
     }
 
     public func unlock(_ request: ApprovalRequest) async -> UnlockOutcome {
+        await unlock(request) {}
+    }
+
+    public func unlock(_ request: ApprovalRequest, onStart: @Sendable () -> Void) async -> UnlockOutcome {
         let context = AuthenticationContext(reason: PromptText.reason(for: request), allowsInteraction: allowsInteraction)
         let result = await withTaskCancellationHandler {
             await withCheckedContinuation { continuation in
-                context.evaluate { continuation.resume(returning: $0) }
+                context.evaluate(onStart: onStart) { continuation.resume(returning: $0) }
             }
         } onCancel: {
             context.invalidate()
@@ -79,21 +83,23 @@ final class AuthenticationContext: Sendable {
         self.reason = reason
     }
 
-    func evaluate(reply: @escaping @Sendable (ApprovalResult) -> Void) {
+    func evaluate(onStart: @Sendable () -> Void = {}, reply: @escaping @Sendable (ApprovalResult) -> Void) {
         let reason = reason
-        context.withLock { context in
+        let started = context.withLock { context in
             guard let accessControl = try? DeviceKey.accessControl() else {
                 reply(.failed(message: "access control"))
-                return
+                return false
             }
             guard !ScreenSession.isLocked else {
-                reply(.denied)
-                return
+                reply(.screenLocked)
+                return false
             }
             context.evaluateAccessControl(accessControl, operation: .useKeyKeyExchange, localizedReason: reason) { success, error in
                 reply(success ? .approved : SecureEnclaveUnlocker.result(of: error))
             }
+            return true
         }
+        if started { onStart() }
     }
 
     func invalidate() {

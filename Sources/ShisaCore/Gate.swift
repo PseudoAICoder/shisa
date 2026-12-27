@@ -141,13 +141,14 @@ public final class Gate: Sendable {
         if state.withLock({ $0.shuttingDown }) {
             return .refused(.shuttingDown)
         }
-        if grants.liveGrant(file.id) != nil {
-            audit?.record(.openServed, file: file.path)
-            return .granted
-        }
-        if unlocker.screenLocked {
+        let grant = grants.info(file.id)
+        if grant?.endOnLock != false && unlocker.screenLocked {
             audit?.record(.denied, file: file.path, ["result": .string("screen_lock")])
             return .refused(.denied)
+        }
+        if grant != nil {
+            audit?.record(.openServed, file: file.path)
+            return .granted
         }
         if grants.inCoolOff(file.id) {
             audit?.record(.cooloffReject, file: file.path)
@@ -317,7 +318,7 @@ public final class Gate: Sendable {
             }
             if started {
                 result = finish(outcome, file: file, companions: companions.files, settings: settings)
-            } else if case .refused(.denied) = outcome {
+            } else if case .refused(.screenLocked) = outcome {
                 audit?.record(.denied, file: file.path, ["result": .string("screen_lock")])
                 result = .denied
             } else {
@@ -374,6 +375,9 @@ public final class Gate: Sendable {
                 events?.report(.approvedForRetry(file, windowSeconds: Int(settings.window.rounded())))
             }
             return .approved
+        case .refused(.screenLocked):
+            audit?.record(.denied, file: file.path, ["result": .string("screen_lock")])
+            return .denied
         case .refused(.timedOut):
             grants.recordDenial(file.id)
             audit?.record(.timeout, file: file.path)
@@ -398,6 +402,7 @@ public final class Gate: Sendable {
         switch result {
         case .approved: "approved"
         case .denied: "denied"
+        case .screenLocked: "screen_lock"
         case .cancelled: "cancelled"
         case .timedOut: "timed_out"
         case .failed: "failed"

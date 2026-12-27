@@ -6,7 +6,7 @@ import ShisaXPC
 import Synchronization
 @testable import ShisaControl
 
-final class FakeUnlocker: Unlocker {
+final class FakeUnlocker: QueuingUnlocker {
     enum Behaviour: Sendable {
         case approve
         case refuse(ApprovalResult)
@@ -32,6 +32,12 @@ final class FakeUnlocker: Unlocker {
     }
 
     func unlock(_ request: ApprovalRequest) async -> UnlockOutcome {
+        await unlock(request) {}
+    }
+
+    func unlock(_ request: ApprovalRequest, onStart: @Sendable () -> Void) async -> UnlockOutcome {
+        if case .refuse(.screenLocked) = behaviour.withLock({ $0 }) { return .refused(.screenLocked) }
+        onStart()
         calls.withLock { $0.append(request) }
         switch behaviour.withLock({ $0 }) {
         case .approve:

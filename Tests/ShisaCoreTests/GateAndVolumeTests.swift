@@ -168,6 +168,34 @@ func concurrently<T: Sendable>(_ bodies: [@Sendable () -> T]) async -> [T] {
         #expect(fixture.approver.callCount == 1)
     }
 
+    @Test func lockedScreenRejectsAWindowGrantBeforeTheLockNotificationArrives() throws {
+        let locked = Mutex(false)
+        let fixture = try GateFixture(settings: hold, sharedPromptQueue: true, isScreenLocked: { locked.withLock { $0 } })
+        let file = fixture.ref(fixture.entries[0])
+        #expect(fixture.gate.open(file, callerUID: getuid()) == .granted)
+        locked.withLock { $0 = true }
+        #expect(fixture.gate.open(file, callerUID: getuid()) == .refused(.denied))
+        #expect(fixture.approver.callCount == 1)
+    }
+
+    @Test(arguments: [true, false])
+    func runLeaseKeepsItsLockPolicy(_ endOnLock: Bool) throws {
+        let fixture = try GateFixture(settings: hold, sharedPromptQueue: true, isScreenLocked: { true })
+        let file = fixture.ref(fixture.entries[0])
+        fixture.grants.add(fileID: file.id, plaintext: try SecureBytes(count: 8), source: .run,
+                           expiry: .lease(id: UUID(), cap: Date().addingTimeInterval(60)), endOnLock: endOnLock)
+        #expect(fixture.gate.open(file, callerUID: getuid()) == (endOnLock ? .refused(.denied) : .granted))
+        #expect(fixture.approver.callCount == 0)
+    }
+
+    @Test func lateScreenLockDoesNotStartCoolOff() throws {
+        let fixture = try GateFixture(step: .after(0, .screenLocked), settings: hold)
+        let file = fixture.ref(fixture.entries[0])
+        #expect(fixture.gate.open(file, callerUID: getuid()) == .refused(.denied))
+        fixture.approver.set(.approve)
+        #expect(fixture.gate.open(file, callerUID: getuid()) == .granted)
+    }
+
     @Test func lockBeforePromptDeniesInsteadOfTimingOut() throws {
         let locked = Mutex(false)
         let fixture = try GateFixture(settings: hold, sharedPromptQueue: true, isScreenLocked: { locked.withLock { $0 } })

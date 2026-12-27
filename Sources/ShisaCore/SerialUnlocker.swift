@@ -31,11 +31,14 @@ public final class SerialUnlocker: QueuingUnlocker {
     }
 
     public func unlock(_ request: ApprovalRequest, onStart: @Sendable () -> Void) async -> UnlockOutcome {
-        guard !screenLocked else { return .refused(.denied) }
+        guard !screenLocked else { return .refused(.screenLocked) }
         guard await acquire() else { return .refused(.cancelled) }
         defer { release() }
         guard !Task.isCancelled else { return .refused(.cancelled) }
-        guard !screenLocked else { return .refused(.denied) }
+        guard !screenLocked else { return .refused(.screenLocked) }
+        if let queuing = base as? any QueuingUnlocker {
+            return await queuing.unlock(request, onStart: onStart)
+        }
         onStart()
         guard !Task.isCancelled else { return .refused(.cancelled) }
         return await base.unlock(request)
@@ -86,8 +89,8 @@ public protocol QueuingUnlocker: Unlocker {
 /// behind other prompts does not count. Gives `.refused(.timedOut)` when the limit passes.
 public enum TimedUnlock {
     public static func run(_ unlocker: any Unlocker, _ request: ApprovalRequest, timeout: TimeInterval,
-                           poll: Duration = .milliseconds(100)) async -> UnlockOutcome {
-        await run(unlocker, request, timeout: timeout, queueTimeout: nil, poll: poll, onStart: {})
+                           poll: Duration = .milliseconds(100), onStart: @escaping @Sendable () -> Void = {}) async -> UnlockOutcome {
+        await run(unlocker, request, timeout: timeout, queueTimeout: nil, poll: poll, onStart: onStart)
     }
 
     static func run(_ unlocker: any Unlocker, _ request: ApprovalRequest, timeout: TimeInterval,
