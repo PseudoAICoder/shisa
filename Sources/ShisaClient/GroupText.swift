@@ -15,7 +15,7 @@ public enum GroupText {
     }
 
     public static func listLines(_ groups: [GroupInfo]) -> [String] {
-        guard !groups.isEmpty else { return ["No groups. Put a file in one with `shisa group add GROUP PATH`."] }
+        guard !groups.isEmpty else { return ["No groups. Put a file in one with `shisa groups add GROUP PATH`."] }
         let header = ["GROUP", "FILES", "UNLOCK TOGETHER"]
         let rows = groups.map { [$0.name, "\($0.files)", $0.unlockTogether ? "yes" : "no"] }
         let widths = (0..<2).map { column in max(header[column].count, rows.map { $0[column].count }.max() ?? 0) }

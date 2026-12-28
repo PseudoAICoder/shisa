@@ -351,7 +351,7 @@ extension ControlRig {
             Issue.record("expected exists, got \(response)")
             return
         }
-        #expect(message.contains("shisa group add GROUP"))
+        #expect(message.contains("shisa groups add GROUP"))
         #expect(rig.groups(of: a).isEmpty)
     }
 

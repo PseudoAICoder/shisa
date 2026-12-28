@@ -101,7 +101,7 @@ enum JSONOutput {
         ] + groupFields(prefix: "groups") + [
             JSONField(name: "limits", type: "array of strings", meaning: "What Phase 1 does not protect against."),
         ]),
-        JSONShape(schema: GroupListOutput.schema, command: "shisa group list --json", summary: "Every group, with its mark and its number of files.",
+        JSONShape(schema: GroupListOutput.schema, command: "shisa groups list --json", summary: "Every group, with its mark and its number of files.",
                   fields: [JSONField(name: "schema", type: "string", meaning: "Always `\(GroupListOutput.schema)`.")] + groupFields(prefix: "groups")),
         JSONShape(schema: DoctorOutput.schema, command: "shisa doctor --json",
                   summary: "Every install and vault check. The command exits with 1 when a check fails.", fields: [

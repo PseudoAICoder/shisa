@@ -24,7 +24,7 @@ shisa protect production.env
 
 From then on, __any program__ accessing that file will require a Touch ID/Password. Your workflow is mostly the same. A malicious program cannot bypass your approval.
 
-Files can be added to a group to be unlocked together. This way, credentials can be kept in separate files, and a single Touch ID can unlock them for a legitimate program.
+Use `shisa groups` to manage groups of protected files. When a group has Unlock Together on, one Touch ID approval can unlock its files.
 
 Install the `shisa` skill for your Coding agent so it protects your credentials automatically:
 

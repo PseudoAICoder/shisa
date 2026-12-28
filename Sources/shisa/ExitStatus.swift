@@ -77,7 +77,7 @@ enum ShisaMain {
             } else {
                 let text = Shisa.fullMessage(for: error)
                 if code == ExitStatus.success {
-                    Console.out(text)
+                    Console.out(HelpText.forStandardOutput(text))
                 } else {
                     Console.error(text)
                 }
