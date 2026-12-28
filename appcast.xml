@@ -4,8 +4,16 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
 <channel>
 <title>Shisa</title>
 <item>
+<title>Shisa 0.5.2</title>
+<pubDate>Mon, 28 Dec 2026 09:59:31 +0000</pubDate>
+<sparkle:version>30</sparkle:version>
+<sparkle:shortVersionString>0.5.2</sparkle:shortVersionString>
+<sparkle:minimumSystemVersion>27.0</sparkle:minimumSystemVersion>
+<enclosure url="https://github.com/PseudoAICoder/shisa/releases/download/v0.5.2/Shisa-0.5.2-30.pkg" length="11584473" type="application/octet-stream" sparkle:installationType="package" sparkle:edSignature="hqOwm0efcUIQXZCyJKjAGFWUbghLQgHHV53pAmchIM13sfuRbV5pk8u7qbHZLj4pdaJdiRdvDuOMOzalsGg0Dg=="></enclosure>
+</item>
+<item>
 <title>Shisa 0.5.0</title>
-<pubDate>Fri, 25 Dec 2026 15:59:26 +0000</pubDate>
+<pubDate>Mon, 28 Dec 2026 09:59:31 +0000</pubDate>
 <sparkle:version>28</sparkle:version>
 <sparkle:shortVersionString>0.5.0</sparkle:shortVersionString>
 <sparkle:minimumSystemVersion>27.0</sparkle:minimumSystemVersion>
@@ -13,7 +21,7 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
 </item>
 <item>
 <title>Shisa 0.4.0</title>
-<pubDate>Fri, 25 Dec 2026 15:59:26 +0000</pubDate>
+<pubDate>Mon, 28 Dec 2026 09:59:31 +0000</pubDate>
 <sparkle:version>26</sparkle:version>
 <sparkle:shortVersionString>0.4.0</sparkle:shortVersionString>
 <sparkle:minimumSystemVersion>27.0</sparkle:minimumSystemVersion>
@@ -21,6 +29,6 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
 </item>
 </channel>
 </rss><!-- sparkle-signatures:
-edSignature: 6Q6fd3oOlqed3C8u1Wz9eP7O/9qrXzQFUgfERxipHPzwUV6ua0afk9draTMEDEA3W2oo/IInvCouSOdQ5zLYBQ==
-length: 1565
+edSignature: on6KGoWL21EKfO+UlKw6vhnM/1kL1LHsutKBHcvfGV3ZmBA1aco2JMRdV+IZ5NaoKOJpBqwHx8hXW4Fomz+UBQ==
+length: 2134
 -->
