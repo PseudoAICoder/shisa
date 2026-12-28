@@ -4,8 +4,16 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
 <channel>
 <title>Shisa</title>
 <item>
+<title>Shisa 0.5.1-staging</title>
+<pubDate>Mon, 28 Dec 2026 01:08:22 +0000</pubDate>
+<sparkle:version>29</sparkle:version>
+<sparkle:shortVersionString>0.5.1-staging</sparkle:shortVersionString>
+<sparkle:minimumSystemVersion>27.0</sparkle:minimumSystemVersion>
+<enclosure url="https://github.com/PseudoAICoder/shisa/releases/download/v0.5.1-staging/Shisa-0.5.1-29.pkg" length="11581481" type="application/octet-stream" sparkle:installationType="package" sparkle:edSignature="t9UewclAajzU9Q+7wPmc2JXNeqd6wb+rhvNrTZEE4hi6MjVaQOuGVbqZNlg5uznGfUAKr3+uGQmaJIGQ8IJBCA=="></enclosure>
+</item>
+<item>
 <title>Shisa 0.4.1-staging</title>
-<pubDate>Fri, 25 Dec 2026 08:07:27 +0000</pubDate>
+<pubDate>Mon, 28 Dec 2026 01:08:22 +0000</pubDate>
 <sparkle:version>27</sparkle:version>
 <sparkle:shortVersionString>0.4.1-staging</sparkle:shortVersionString>
 <sparkle:minimumSystemVersion>27.0</sparkle:minimumSystemVersion>
@@ -13,6 +21,6 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
 </item>
 </channel>
 </rss><!-- sparkle-signatures:
-edSignature: gb/5FY9Xrp/OnptjhUnAQ/2Tp0UO9RQM+T3BactPm+BGR46il8d/ZkK/xlOTAvlSC1LKFCevNyL2yVSd7QUjDg==
-length: 1020
+edSignature: 3X9tDkR19u3s/smCATpGaUnCSboEKVqp4tDSpNNxgY1i2d8Ug735bx9u4OxtDHNEmBu/pO8lX0zrGJYgZBPqDA==
+length: 1613
 -->
