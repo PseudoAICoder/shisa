@@ -161,7 +161,7 @@ extension VaultClient {
     public func protectFile(_ url: URL, groups: [String] = []) throws -> ActionResult<ProtectedFile> {
         let tilde = paths.tildePath(url)
         let content = try PlainFile.read(
-            url, display: tilde, linkAdvice: groups.isEmpty ? nil : "to put a protected file in a group, run `shisa group add`")
+            url, display: tilde, linkAdvice: groups.isEmpty ? nil : "to put a protected file in a group, run `shisa groups add`")
         return try withConnection { client in
             let holders = try client.catalog().items.filter { item in item.entry.links.contains { $0.path == tilde } }
             let kind: ProtectedFile.Kind = holders.isEmpty ? .new
@@ -309,30 +309,30 @@ extension VaultClient {
 // MARK: Groups
 
 extension VaultClient {
-    /// `shisa group list`
+    /// `shisa groups list`
     public func groups() throws -> ActionResult<[GroupInfo]> {
         try withConnection { client in
-            guard case .groups(let groups) = try client.call(.groupList) else { throw Self.unexpected("group list") }
+            guard case .groups(let groups) = try client.call(.groupList) else { throw Self.unexpected("groups list") }
             return ActionResult(groups, lines: GroupText.listLines(groups))
         }
     }
 
-    /// `shisa group add`
+    /// `shisa groups add`
     public func addToGroup(_ group: String, _ urls: [URL]) throws -> ActionResult<GroupReport> {
         try withConnection { client in
             guard case .group(let report) = try client.call(.groupAdd(group: group, paths: urls.map(Self.text))) else {
-                throw Self.unexpected("group add")
+                throw Self.unexpected("groups add")
             }
             return ActionResult(report, lines: GroupChangeText.lines(
                 report, verb: "Added", preposition: "to", nothing: "every file was already in the group"))
         }
     }
 
-    /// `shisa group remove`
+    /// `shisa groups remove`
     public func removeFromGroup(_ group: String, _ urls: [URL]) throws -> ActionResult<GroupReport> {
         try withConnection { client in
             guard case .group(let report) = try client.call(.groupRemove(group: group, paths: urls.map(Self.text))) else {
-                throw Self.unexpected("group remove")
+                throw Self.unexpected("groups remove")
             }
             return ActionResult(report, lines: GroupChangeText.lines(
                 report, verb: "Removed", preposition: "from", nothing: "none of the files was in the group"))
@@ -341,16 +341,16 @@ extension VaultClient {
 
     public func deleteGroup(_ group: String) throws -> ActionResult<Void> {
         try withConnection { client in
-            guard case .ok = try client.call(.groupDelete(group: group)) else { throw Self.unexpected("group delete") }
+            guard case .ok = try client.call(.groupDelete(group: group)) else { throw Self.unexpected("groups delete") }
             return ActionResult((), lines: ["Deleted the group \(group)."])
         }
     }
 
-    /// `shisa group set --unlock-together` and `--no-unlock-together`
+    /// `shisa groups set --unlock-together` and `--no-unlock-together`
     public func setGroup(_ group: String, unlockTogether: Bool) throws -> ActionResult<GroupReport> {
         try withConnection { client in
             guard case .group(let report) = try client.call(.groupSet(group: group, unlockTogether: unlockTogether)) else {
-                throw Self.unexpected("group set")
+                throw Self.unexpected("groups set")
             }
             return ActionResult(report, lines: [GroupChangeText.markLine(report.group)])
         }

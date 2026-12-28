@@ -96,7 +96,7 @@ struct RunCommand: DocumentedCommand {
         details: [
             "The command gets standard input, output, error and the environment of shisa, and the signals that shisa gets. The approval ends when the command exits, at the time cap, or with `shisa lock`.",
             "By default, the approval stays active when the screen locks, the Mac sleeps, or you switch users. Use `--end-on-lock` to end access at these events. The command continues to run.",
-            "A file in a group that is marked to unlock together brings the other active files of that group into the same approval (see `shisa group`). The Shisa dialog lists the requested files and the other files that unlock with them.",
+            "A file in a group that is marked to unlock together brings the other active files of that group into the same approval (see `shisa groups`). The Shisa dialog lists the requested files and the other files that unlock with them.",
             "A command can exit with any code, also with one that shisa uses. Add --json to tell them apart: when shisa fails before the command starts, or cannot start it, standard error has one shisa.error/1 line. With no such line, the exit code is the command's.",
         ],
         changes: "makes the files readable while the command runs.",

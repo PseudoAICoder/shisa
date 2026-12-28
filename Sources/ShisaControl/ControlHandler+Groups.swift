@@ -49,7 +49,7 @@ extension ControlHandler {
     }
 
     func alreadyProtected(_ tilde: String) -> String {
-        "\(tilde) is already protected; to put it in a group, run `shisa group add GROUP \(ShellText.pathWord(tilde) ?? "PATH")`"
+        "\(tilde) is already protected; to put it in a group, run `shisa groups add GROUP \(ShellText.pathWord(tilde) ?? "PATH")`"
     }
 
     func changedDuringPrompt(_ groups: [String]) -> ControlFailure {

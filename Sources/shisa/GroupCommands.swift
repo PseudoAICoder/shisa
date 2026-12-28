@@ -15,26 +15,26 @@ extension GroupText {
     }
 }
 
-struct GroupCommand: DocumentedCommand {
+struct GroupsCommand: DocumentedCommand {
     static let doc = CommandDoc(
         details: [
-            "A file can be in any number of groups. `shisa approve -g GROUP` and `shisa run -g GROUP` name every file of a group. Give groups to a new file with `shisa protect PATH -g GROUP`, and to files that are already protected with `shisa group add`.",
-            "A group can be marked to unlock together (`shisa group set GROUP --unlock-together`). Then one approval of a file in the group also unlocks the other active files of the group: the Touch ID prompt on open, `shisa approve` and `shisa run`. The Shisa dialog lists the requested files and the other files that unlock with them. Only the marked groups of the file itself count; the other groups of those files do not.",
-            "Each change to a group asks for Touch ID first: `shisa group add`, `shisa group remove`, `shisa group delete`, `shisa group set`, `shisa protect` of a file or a folder, a new file of a watched folder, and `shisa undelete`. A refused prompt changes nothing. A request that changes nothing asks for nothing.",
+            "A file can be in any number of groups. `shisa approve -g GROUP` and `shisa run -g GROUP` name every file of a group. Give groups to a new file with `shisa protect PATH -g GROUP`, and to files that are already protected with `shisa groups add`.",
+            "A group can be marked to unlock together (`shisa groups set GROUP --unlock-together`). Then one approval of a file in the group also unlocks the other active files of the group: the Touch ID prompt on open, `shisa approve` and `shisa run`. The Shisa dialog lists the requested files and the other files that unlock with them. Only the marked groups of the file itself count; the other groups of those files do not.",
+            "Each change to a group asks for Touch ID first: `shisa groups add`, `shisa groups remove`, `shisa groups delete`, `shisa groups set`, `shisa protect` of a file or a folder, a new file of a watched folder, and `shisa undelete`. A refused prompt changes nothing. A request that changes nothing asks for nothing.",
         ],
         changes: "see each subcommand.",
         examples: [
-            Example(command: "shisa group add aws ~/.aws/config ~/.aws/credentials", result: "Put two protected files in the group aws."),
-            Example(command: "shisa group set aws --unlock-together", result: "Mark the group aws: one approval unlocks all its files."),
-            Example(command: "shisa group list", result: "Show each group, its number of files and its mark."),
+            Example(command: "shisa groups add aws ~/.aws/config ~/.aws/credentials", result: "Put two protected files in the group aws."),
+            Example(command: "shisa groups set aws --unlock-together", result: "Mark the group aws: one approval unlocks all its files."),
+            Example(command: "shisa groups list", result: "Show each group, its number of files and its mark."),
         ],
         exits: Standard.daemonExits + [.denied, .notFound])
 
     static let configuration = CommandConfiguration(
-        commandName: "group",
-        abstract: "Put protected files in groups, and mark a group so that its files unlock together.",
+        commandName: "groups",
+        abstract: "Manage groups of protected files and set which groups unlock together.",
         discussion: doc.discussion,
-        subcommands: [GroupAddCommand.self, GroupRemoveCommand.self, GroupDeleteCommand.self, GroupSetCommand.self, GroupListCommand.self]
+        subcommands: [GroupListCommand.self, GroupAddCommand.self, GroupRemoveCommand.self, GroupSetCommand.self, GroupDeleteCommand.self]
     )
 }
 
@@ -47,7 +47,7 @@ struct GroupAddCommand: VaultCommand {
         changes: "puts the files in the group.",
         person: PersonStep(action: "Approve with Touch ID when a file is not in the group yet.", enforcedBy: "Touch ID"),
         examples: [
-            Example(command: "shisa group add aws ~/.aws/config ~/.aws/credentials", result: "Put two protected files in the group aws."),
+            Example(command: "shisa groups add aws ~/.aws/config ~/.aws/credentials", result: "Put two protected files in the group aws."),
         ],
         exits: Standard.daemonExits + [.denied, .notFound])
 
@@ -79,7 +79,7 @@ struct GroupRemoveCommand: VaultCommand {
         changes: "takes the files out of the group.",
         person: PersonStep(action: "Approve with Touch ID when a file is in the group.", enforcedBy: "Touch ID"),
         examples: [
-            Example(command: "shisa group remove aws ~/.aws/config", result: "Take ~/.aws/config out of the group aws."),
+            Example(command: "shisa groups remove aws ~/.aws/config", result: "Take ~/.aws/config out of the group aws."),
         ],
         exits: Standard.daemonExits + [.denied, .notFound])
 
@@ -106,7 +106,7 @@ struct GroupDeleteCommand: VaultCommand {
     static let doc = CommandDoc(
         details: ["Touch ID confirms the deletion. Files stay protected and folders stay watched."],
         changes: "Removes the group from all files and watched folders and clears its settings.",
-        examples: [Example(command: "shisa group delete aws", result: "Delete the group aws.")],
+        examples: [Example(command: "shisa groups delete aws", result: "Delete the group aws.")],
         exits: Standard.daemonExits + [.denied])
 
     static let configuration = CommandConfiguration(
@@ -134,8 +134,8 @@ struct GroupSetCommand: VaultCommand {
         changes: "sets or removes the group's mark.",
         person: PersonStep(action: "Approve with Touch ID when the mark changes.", enforcedBy: "Touch ID"),
         examples: [
-            Example(command: "shisa group set aws --unlock-together", result: "Mark the group aws: one approval unlocks all its files."),
-            Example(command: "shisa group set aws --no-unlock-together", result: "Remove the mark: each file asks for its own approval again."),
+            Example(command: "shisa groups set aws --unlock-together", result: "Mark the group aws: one approval unlocks all its files."),
+            Example(command: "shisa groups set aws --no-unlock-together", result: "Remove the mark: each file asks for its own approval again."),
         ],
         exits: Standard.daemonExits + [.denied])
 
@@ -163,8 +163,8 @@ struct GroupListCommand: VaultCommand {
         changes: "nothing. It only reads.",
         json: "`\(GroupListOutput.schema)`",
         examples: [
-            Example(command: "shisa group list", result: "Show a table: GROUP, FILES, UNLOCK TOGETHER."),
-            Example(command: "shisa group list --json", result: "Print every group with its mark and its number of files."),
+            Example(command: "shisa groups list", result: "Show a table: GROUP, FILES, UNLOCK TOGETHER."),
+            Example(command: "shisa groups list --json", result: "Print every group with its mark and its number of files."),
         ],
         exits: Standard.daemonExits)
 

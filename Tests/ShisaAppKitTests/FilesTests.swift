@@ -90,7 +90,7 @@ import Testing
     }
 
     @Test func theCommandsAreThoseOfTheRow() throws {
-        #expect(RowMenu.commands(try row("file:a"), layout: Self.layout) == ["shisa approve ~/keys/a --for 10m", "shisa group remove aws ~/keys/a", "shisa delete --id a", "shisa purge --versions a"])
+        #expect(RowMenu.commands(try row("file:a"), layout: Self.layout) == ["shisa approve ~/keys/a --for 10m", "shisa groups remove aws ~/keys/a", "shisa delete --id a", "shisa purge --versions a"])
         #expect(RowMenu.commands(try row("file:g"), layout: Self.layout) == ["shisa purge g"])
         #expect(RowMenu.commands(try row("folder:f"), layout: Self.layout) == ["shisa unprotect --dir ~/keys"])
     }

@@ -14,7 +14,7 @@ public enum FileText {
             ["Undeleted file \(entry.file.id) and protected \(path) (\(size)) as its new content. The content from before the delete is kept as an old version. The plain file was overwritten and replaced by the link."]
         }
         if file.kind != .new && !groups.isEmpty {
-            lines.append("The groups of the file did not change. To put it in a group, run `shisa group add GROUP \(ShellText.pathWord(path) ?? "PATH")`.")
+            lines.append("The groups of the file did not change. To put it in a group, run `shisa groups add GROUP \(ShellText.pathWord(path) ?? "PATH")`.")
         }
         return lines
     }

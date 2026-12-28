@@ -6,6 +6,22 @@ import Testing
 @testable import shisa
 
 @Suite struct ReferenceTests {
+    @Test func helpGroupsCommandsAndColorsOnlyTheirNames() {
+        let generated = Shisa.helpMessage(columns: 80)
+        let plain = HelpText.render(generated, useColor: false)
+        let colored = HelpText.render(generated, useColor: true)
+        for group in Shisa.configuration.groupedSubcommands {
+            #expect(plain.contains("\n\(group.name):\n"))
+            for command in group.subcommands {
+                let name = CLIReference.name(of: command)
+                #expect(colored.contains("\n  \u{001B}[36m\(name)\u{001B}[39m  "))
+            }
+        }
+        #expect(colored.components(separatedBy: "\u{001B}[36m").count == Shisa.configuration.subcommands.count + 1)
+        #expect(colored.replacingOccurrences(of: "\u{001B}[36m", with: "")
+            .replacingOccurrences(of: "\u{001B}[39m", with: "") == plain)
+    }
+
     @Test func everyCommandIsDocumented() {
         #expect(CLIReference.commands.count == CLIReference.allCommands.count, "every subcommand conforms to DocumentedCommand")
         for command in CLIReference.commands {
