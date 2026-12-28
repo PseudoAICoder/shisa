@@ -17,7 +17,7 @@ struct ApprovalPresentationTests {
                                                       created: Date(), foldersToUnwatch: foldersToUnwatch))
     }
 
-    @Test(arguments: [Reason.open, .approve, .run(commandLine: ["/private/tools/aws", "--token", "secret-argument"])])
+    @Test(arguments: [Reason.open, .approve(), .run(commandLine: ["/private/tools/aws", "--token", "secret-argument"])])
     func accessShowsEveryFileAndItsScope(_ reason: Reason) {
         let companions = Companions(files: Self.related, groups: ["ops", "aws"])
         let presentation = presentation(reason, companions: companions)
@@ -36,10 +36,12 @@ struct ApprovalPresentationTests {
     }
 
     @Test(arguments: [true, false])
-    func commandShowsLockPolicy(_ endOnLock: Bool) {
+    func approvalShowsLockPolicy(_ endOnLock: Bool) {
         let dialog = presentation(.run(commandLine: ["aws"], endOnLock: endOnLock))
         let policy = endOnLock ? "Access ends" : "Access continues"
-        #expect(dialog.detail.contains("\(policy) if the screen locks, the Mac sleeps, or you switch users."))
+        let expected = "\(policy) if the screen locks, the Mac sleeps, or you switch users."
+        #expect(dialog.detail.contains(expected))
+        #expect(presentation(.approve(endOnLock: endOnLock)).detail.contains(expected))
     }
 
     @Test func accessKeepsFullPathsAndCleansUntrustedValues() {

@@ -178,12 +178,14 @@ func concurrently<T: Sendable>(_ bodies: [@Sendable () -> T]) async -> [T] {
         #expect(fixture.approver.callCount == 1)
     }
 
-    @Test(arguments: [true, false])
-    func runLeaseKeepsItsLockPolicy(_ endOnLock: Bool) throws {
+    @Test(arguments: [GrantSource.approve, .run], [true, false])
+    func grantKeepsItsLockPolicy(_ source: GrantSource, _ endOnLock: Bool) throws {
         let fixture = try GateFixture(settings: hold, sharedPromptQueue: true, isScreenLocked: { true })
         let file = fixture.ref(fixture.entries[0])
-        fixture.grants.add(fileID: file.id, plaintext: try SecureBytes(count: 8), source: .run,
-                           expiry: .lease(id: UUID(), cap: Date().addingTimeInterval(60)), endOnLock: endOnLock)
+        let until = Date().addingTimeInterval(60)
+        let expiry: GrantExpiry = source == .run ? .lease(id: UUID(), cap: until) : .at(until)
+        fixture.grants.add(fileID: file.id, plaintext: try SecureBytes(count: 8), source: source,
+                           expiry: expiry, endOnLock: endOnLock)
         #expect(fixture.gate.open(file, callerUID: getuid()) == (endOnLock ? .refused(.denied) : .granted))
         #expect(fixture.approver.callCount == 0)
     }

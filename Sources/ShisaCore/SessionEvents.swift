@@ -14,8 +14,8 @@ public enum SessionEvent: String, Sendable, CaseIterable {
     }
 }
 
-/// Ends grants when the screen locks, the Mac sleeps or another user takes the screen (spec 4.7): `open` and `approve` grants, and `run` grants whose
-/// lease asked for it. Each ended grant is audited as `grant_end` with the event as its reason.
+/// Applies each grant's lock policy when the screen locks, the Mac sleeps, or the user switches accounts.
+/// The audit log records each grant that ends and the event that ended it.
 public struct SessionEventHandler: Sendable {
     let grants: GrantTable
     let audit: AuditLog?

@@ -71,14 +71,16 @@ import Testing
     @Test func runWithAll() throws {
         let command = try #require(try Shisa.parseAsRoot(["run", "--all", "--", "env"]) as? RunCommand)
         #expect(command.all)
+        #expect(!command.endOnLock)
         #expect(command.command == ["env"])
     }
 
     @Test func approveTakesPathsGroupsAndDuration() throws {
-        let command = try #require(try Shisa.parseAsRoot(["approve", "~/a", "~/b", "-g", "aws", "--for", "10m"]) as? ApproveCommand)
+        let command = try #require(try Shisa.parseAsRoot(["approve", "~/a", "~/b", "-g", "aws", "--for", "10m", "--keep-on-lock"]) as? ApproveCommand)
         #expect(command.paths == ["~/a", "~/b"])
         #expect(command.group == ["aws"])
         #expect(command.duration == "10m")
+        #expect(command.keepOnLock)
     }
 
     @Test func foldersAreNamedWithDirOrD() throws {
@@ -87,6 +89,7 @@ import Testing
         #expect(run.command == ["aws", "s3", "ls"])
         let approve = try #require(try Shisa.parseAsRoot(["approve", "-d", "~/.aws"]) as? ApproveCommand)
         #expect(approve.dir == ["~/.aws"] && approve.paths.isEmpty)
+        #expect(!approve.keepOnLock)
         let unprotect = try #require(try Shisa.parseAsRoot(["unprotect", "-d", "~/.aws", "--dir", "~/.ssh"]) as? UnprotectCommand)
         #expect(unprotect.dir == ["~/.aws", "~/.ssh"] && unprotect.path == nil)
         let positional = try #require(try Shisa.parseAsRoot(["unprotect", "~/.aws"]) as? UnprotectCommand)

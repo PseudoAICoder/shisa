@@ -24,6 +24,7 @@ public enum ControlCoding {
                   let expected = try JSONSerialization.jsonObject(with: canonical) as? NSDictionary,
                   fields == fieldCount(in: object) else { throw ControlCodingError.malformed }
             switch value as? ControlRequest {
+            case .approve(_, _, true): object.removeValue(forKey: "end_on_lock")
             case .lease: object["end_on_lock"] = object["end_on_lock"] ?? false
             case .purge: object["all_deleted"] = object["all_deleted"] ?? false
             default: break

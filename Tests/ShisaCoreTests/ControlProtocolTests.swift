@@ -41,6 +41,7 @@ import Testing
         .unprotect(selection: FileSelection(all: true)),
         .approve(selection: FileSelection(paths: ["~/a"], groups: ["aws"]), seconds: 600),
         .approve(selection: FileSelection(all: true), seconds: nil),
+        .approve(selection: FileSelection(paths: ["~/a"]), seconds: 60, endOnLock: false),
         .lease(selection: FileSelection(groups: ["aws"]), seconds: 3600, endOnLock: true, command: ["terraform", "apply", "a\nb"]),
         .lock, .reload,
         .initialize(replaceKeys: false), .initialize(replaceKeys: true),
@@ -170,6 +171,18 @@ import Testing
         let request = ControlRequest.lease(selection: FileSelection(all: true), seconds: nil, endOnLock: false, command: ["a:\"b"])
         #expect(ControlAdmission.evaluate(lease, role: .cli) == .allowed(request))
         #expect(ControlAdmission.evaluate(lease, role: .app) == .denied(.lease))
+    }
+
+    @Test func approvalDefaultsToEndingOnLockOnTheWire() throws {
+        let selection = FileSelection(all: true)
+        let request = ControlRequest.approve(selection: selection, seconds: nil)
+        for policy in ["", #","end_on_lock":true"#] {
+            let data = Data(#"{"op":"approve","selection":{"paths":[],"folders":[],"groups":[],"all":true}\#(policy)}"#.utf8)
+            #expect(ControlAdmission.evaluate(data, role: .cli) == .allowed(request))
+        }
+        let encoded = try ControlCoding.encode(request)
+        let fields = try #require(JSONSerialization.jsonObject(with: encoded) as? [String: Any])
+        #expect(fields["end_on_lock"] == nil)
     }
 
     @Test func rejectsInvalidResponses() {

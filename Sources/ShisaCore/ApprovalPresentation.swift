@@ -49,15 +49,13 @@ public struct ApprovalPresentation: Sendable {
             self = presentation("Unlock \(accessCount) for a program?",
                                 "A program tried to open a protected file. This approval allows access for up to \(duration).",
                                 warning: accessWarning, sections: requestedFiles)
-        case .approve:
-            self = presentation("Unlock \(accessCount)?", "This approval allows access for up to \(duration).",
+        case .approve(let endOnLock):
+            self = presentation("Unlock \(accessCount)?",
+                                "This approval allows access for up to \(duration). " + Self.lockPolicy(endOnLock ?? true),
                                 warning: accessWarning, sections: requestedFiles)
         case .run(let commandLine, let endOnLock):
-            let lockPolicy = endOnLock == true
-                ? "Access ends if the screen locks, the Mac sleeps, or you switch users."
-                : "Access continues if the screen locks, the Mac sleeps, or you switch users."
             self = presentation("Unlock \(accessCount) for a command?",
-                                "Access lasts until the command ends, for up to \(duration). " + lockPolicy,
+                                "Access lasts until the command ends, for up to \(duration). " + Self.lockPolicy(endOnLock ?? false),
                                 warning: accessWarning,
                                 sections: Self.section("Command", [PromptText.commandName(commandLine)]) + requestedFiles)
         case .unprotect:
@@ -164,6 +162,12 @@ public struct ApprovalPresentation: Sendable {
         Self(title: "Update the vault device key?",
              detail: "Shisa will \(PromptText.clean(reason)). The vault opens after approval.",
              warning: nil, destructive: false, sections: [])
+    }
+
+    private static func lockPolicy(_ endOnLock: Bool) -> String {
+        endOnLock
+            ? "Access ends if the screen locks, the Mac sleeps, or you switch users."
+            : "Access continues if the screen locks, the Mac sleeps, or you switch users."
     }
 
     private static func section(_ title: String, _ rows: [String]) -> [Section] {

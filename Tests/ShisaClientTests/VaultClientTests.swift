@@ -74,9 +74,9 @@ import Testing
             .granted([GrantInfo(fileID: "3f9a0c1d2e4b5a67", source: .approve, until: until, leaseID: nil, endOnLock: false)])
         }
         let client = fixture.client(daemon)
-        let result = try client.approve(VaultClient.selection([client.url("~/key")], groups: ["aws"]), seconds: 600)
+        let result = try client.approve(VaultClient.selection([client.url("~/key")], groups: ["aws"]), seconds: 600, endOnLock: false)
         #expect(daemon.changes == [.approve(
-            selection: FileSelection(paths: [client.url("~/key").path(percentEncoded: false)], groups: ["aws"]), seconds: 600)])
+            selection: FileSelection(paths: [client.url("~/key").path(percentEncoded: false)], groups: ["aws"]), seconds: 600, endOnLock: false)])
         #expect(result.lines.first?.hasPrefix("Approved ~/key until ") == true)
     }
 

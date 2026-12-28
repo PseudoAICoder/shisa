@@ -218,9 +218,9 @@ extension VaultClient {
     }
 
     /// `shisa approve`. Without `seconds`, the approval lasts for the normal window.
-    public func approve(_ selection: FileSelection, seconds: Int? = nil) throws -> ActionResult<[GrantInfo]> {
+    public func approve(_ selection: FileSelection, seconds: Int? = nil, endOnLock: Bool = true) throws -> ActionResult<[GrantInfo]> {
         try withConnection { client in
-            guard case .granted(let grants) = try client.call(.approve(selection: selection, seconds: seconds)) else {
+            guard case .granted(let grants) = try client.call(.approve(selection: selection, seconds: seconds, endOnLock: endOnLock)) else {
                 throw Self.unexpected("approve")
             }
             let names = ListText.names(try client.catalog().items)
