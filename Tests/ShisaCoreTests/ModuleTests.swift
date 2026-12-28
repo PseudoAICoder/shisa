@@ -123,6 +123,13 @@ final class CountingUnlocks: Sendable {
         ModuleService(volume: fixture.volume, audit: fixture.audit, ownerUID: getuid())
     }
 
+    private func open(_ path: String, on service: ModuleService, session: ModuleSession,
+                      kind: ModuleOpenKind = .open) async -> ModuleReply {
+        await runBlocking { [owner] in
+            service.handle(.open(path: path, caller: owner, write: false, kind: kind), session: session)
+        }
+    }
+
     func read(_ service: ModuleService, _ path: String, session: ModuleSession, length: Int = 1 << 16) -> (ModuleReply, Data) {
         var bytes = Data()
         let reply = service.handle(.read(path: path, offset: 0, length: length), session: session) { bytes = Data($0) }
@@ -174,7 +181,7 @@ final class CountingUnlocks: Sendable {
         #expect(fixture.events(.prompt) == 0)
     }
 
-    @Test func openRunsTheGateAndReadServesOnlyWhileTheGrantIsLive() throws {
+    @Test func openRunsTheGateAndReadServesOnlyWhileTheGrantIsLive() async throws {
         let fixture = try GateFixture(settings: hold)
         let service = service(fixture)
         let session = ModuleSession()
@@ -182,7 +189,7 @@ final class CountingUnlocks: Sendable {
         let path = fixture.path(entry)
 
         #expect(read(service, path, session: session).0 == .failure(errno: EACCES))
-        #expect(service.handle(.open(path: path, caller: owner, write: false, kind: .open), session: session) == .opened)
+        #expect(await open(path, on: service, session: session) == .opened)
         #expect(fixture.approver.callCount == 1)
         let (reply, bytes) = read(service, path, session: session)
         #expect(reply == .bytes(count: entry.size))
@@ -198,7 +205,7 @@ final class CountingUnlocks: Sendable {
         #expect(read(service, path, session: session).0 == .failure(errno: EACCES))
     }
 
-    @Test func upgradeIsGatedLikeOpen() throws {
+    @Test func upgradeIsGatedLikeOpen() async throws {
         let fixture = try GateFixture(step: .deny, settings: hold, coolOff: 30)
         let service = service(fixture)
         let holder = ModuleSession()
@@ -206,13 +213,13 @@ final class CountingUnlocks: Sendable {
         let path = fixture.path(entry)
 
         fixture.approver.set(.approve)
-        #expect(service.handle(.open(path: path, caller: owner, write: false, kind: .open), session: holder) == .opened)
-        #expect(service.handle(.open(path: path, caller: owner, write: false, kind: .upgrade), session: holder) == .opened)
+        #expect(await open(path, on: service, session: holder) == .opened)
+        #expect(await open(path, on: service, session: holder, kind: .upgrade) == .opened)
         #expect(fixture.approver.callCount == 1)
 
         fixture.grants.end(entry.id, reason: .lock)
         fixture.approver.set(.deny)
-        #expect(service.handle(.open(path: path, caller: owner, write: false, kind: .upgrade), session: holder) == .failure(errno: EACCES))
+        #expect(await open(path, on: service, session: holder, kind: .upgrade) == .failure(errno: EACCES))
         #expect(fixture.approver.callCount == 2)
         #expect(read(service, path, session: holder).0 == .failure(errno: EACCES))
 
@@ -246,23 +253,26 @@ final class CountingUnlocks: Sendable {
         #expect(fixture.approver.callCount == 0)
     }
 
-    @Test func coolOffRefusesAtOnceAfterADenial() throws {
+    @Test func coolOffRefusesAtOnceAfterADenial() async throws {
         let fixture = try GateFixture(step: .deny, settings: hold, coolOff: 30)
         let service = service(fixture)
         let path = fixture.path(fixture.entries[0])
-        #expect(service.handle(.open(path: path, caller: owner, write: false, kind: .open), session: ModuleSession()) == .failure(errno: EACCES))
-        #expect(service.handle(.open(path: path, caller: owner, write: false, kind: .upgrade), session: ModuleSession()) == .failure(errno: EACCES))
+        #expect(await open(path, on: service, session: ModuleSession()) == .failure(errno: EACCES))
+        #expect(await open(path, on: service, session: ModuleSession(), kind: .upgrade) == .failure(errno: EACCES))
         #expect(fixture.approver.callCount == 1)
         #expect(fixture.events(.cooloffReject) == 1)
     }
 
-    @Test func holdModeGivesUpAfterTheHoldTime() throws {
+    @Test func holdModeGivesUpAfterTheHoldTime() async throws {
         let fixture = try GateFixture(step: .after(30, .approved), settings: GateSettings(mode: .hold, hold: 0.5, window: 5))
         let service = service(fixture)
         let path = fixture.path(fixture.entries[0])
-        let start = Date()
-        #expect(service.handle(.open(path: path, caller: owner, write: false, kind: .open), session: ModuleSession()) == .failure(errno: EACCES))
-        let elapsed = Date().timeIntervalSince(start)
+        let (reply, elapsed) = await runBlocking { [owner] in
+            let start = Date()
+            let reply = service.handle(.open(path: path, caller: owner, write: false, kind: .open), session: ModuleSession())
+            return (reply, Date().timeIntervalSince(start))
+        }
+        #expect(reply == .failure(errno: EACCES))
         #expect(elapsed >= 0.4 && elapsed < 5)
         #expect(fixture.events(.timeout) >= 1)
     }
@@ -293,12 +303,12 @@ final class CountingUnlocks: Sendable {
         #expect(results[1].1 < 0.5)
     }
 
-    @Test func closeAuditsAndReleasesTheItem() throws {
+    @Test func closeAuditsAndReleasesTheItem() async throws {
         let fixture = try GateFixture(settings: hold)
         let service = service(fixture)
         let session = ModuleSession()
         let path = fixture.path(fixture.entries[0])
-        #expect(service.handle(.open(path: path, caller: owner, write: false, kind: .open), session: session) == .opened)
+        #expect(await open(path, on: service, session: session) == .opened)
         #expect(fixture.volume.openHandleCount == 1)
         #expect(service.handle(.close(path: path, caller: owner), session: session) == .closed)
         #expect(fixture.volume.openHandleCount == 0)
@@ -307,13 +317,14 @@ final class CountingUnlocks: Sendable {
         #expect(read(service, path, session: session).0 == .failure(errno: EACCES))
     }
 
-    @Test func aGoneConnectionReleasesItsItems() throws {
+    @Test func aGoneConnectionReleasesItsItems() async throws {
         let fixture = try GateFixture(settings: hold)
         let service = service(fixture)
         let session = ModuleSession()
         for entry in fixture.entries {
-            #expect(service.handle(.open(path: fixture.path(entry), caller: owner, write: false, kind: .open), session: session) == .opened)
-            #expect(service.handle(.open(path: fixture.path(entry), caller: owner, write: false, kind: .upgrade), session: session) == .opened)
+            let path = fixture.path(entry)
+            #expect(await open(path, on: service, session: session) == .opened)
+            #expect(await open(path, on: service, session: session, kind: .upgrade) == .opened)
         }
         #expect(fixture.volume.openHandleCount == fixture.entries.count)
         service.end(session)
@@ -321,14 +332,14 @@ final class CountingUnlocks: Sendable {
         #expect(session.openPaths.isEmpty)
     }
 
-    @Test func grantEndsReachTheObserverForEveryReason() throws {
+    @Test func grantEndsReachTheObserverForEveryReason() async throws {
         let fixture = try GateFixture(settings: hold)
         let ended = Mutex<[String]>([])
         fixture.grants.observeEnds { grants in ended.withLock { $0 += grants.map(\.fileID) } }
         let service = service(fixture)
         let session = ModuleSession()
         for entry in fixture.entries {
-            #expect(service.handle(.open(path: fixture.path(entry), caller: owner, write: false, kind: .open), session: session) == .opened)
+            #expect(await open(fixture.path(entry), on: service, session: session) == .opened)
         }
         fixture.grants.end(fixture.entries[0].id, reason: .lock)
         #expect(ended.withLock { $0 } == [fixture.entries[0].id])
