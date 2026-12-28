@@ -114,14 +114,29 @@ final class GateFixture {
     }
 }
 
+func runBlocking<T: Sendable>(_ body: @escaping @Sendable () -> T) async -> T {
+    await withCheckedContinuation { continuation in
+        Thread.detachNewThread { continuation.resume(returning: body()) }
+    }
+}
+
+extension Gate {
+    func openOnWorker(_ file: FileRef, callerUID: uid_t,
+                      companions: @escaping @Sendable () -> Companions = { .none }) async -> GateDecision {
+        await runBlocking { self.open(file, callerUID: callerUID, companions: companions) }
+    }
+}
+
+private extension VaultVolume {
+    func openOnWorker(path: String, flags: Int32, callerUID: uid_t) async -> Result<UInt64, Errno> {
+        await runBlocking { self.open(path: path, flags: flags, callerUID: callerUID) }
+    }
+}
+
 func concurrently<T: Sendable>(_ bodies: [@Sendable () -> T]) async -> [T] {
     await withTaskGroup(of: (Int, T).self) { group in
         for (position, body) in bodies.enumerated() {
-            group.addTask {
-                await withCheckedContinuation { continuation in
-                    Thread.detachNewThread { continuation.resume(returning: (position, body())) }
-                }
-            }
+            group.addTask { (position, await runBlocking(body)) }
         }
         var results: [(Int, T)] = []
         for await result in group { results.append(result) }
@@ -132,10 +147,10 @@ func concurrently<T: Sendable>(_ bodies: [@Sendable () -> T]) async -> [T] {
 @Suite struct GateTests {
     let hold = GateSettings(mode: .hold, hold: 1.5, window: 5)
 
-    @Test func approvalCreatesAGrantForTheWindow() throws {
+    @Test func approvalCreatesAGrantForTheWindow() async throws {
         let fixture = try GateFixture(settings: hold)
         let entry = fixture.entries[0]
-        #expect(fixture.gate.open(fixture.ref(entry), callerUID: getuid()) == .granted)
+        #expect(await fixture.gate.openOnWorker(fixture.ref(entry), callerUID: getuid()) == .granted)
         #expect(fixture.grants.liveGrant(entry.id) != nil)
         #expect(fixture.gate.open(fixture.ref(entry), callerUID: getuid()) == .granted)
         #expect(fixture.approver.callCount == 1)
@@ -153,7 +168,7 @@ func concurrently<T: Sendable>(_ bodies: [@Sendable () -> T]) async -> [T] {
     }
 
     @Test(arguments: [GateMode.hold, .retry])
-    func lockedScreenDeniesWithoutQueuingOrStartingCoolOff(_ mode: GateMode) throws {
+    func lockedScreenDeniesWithoutQueuingOrStartingCoolOff(_ mode: GateMode) async throws {
         let locked = Mutex(true)
         let fixture = try GateFixture(settings: GateSettings(mode: mode, hold: 1, window: 5), sharedPromptQueue: true,
                                       isScreenLocked: { locked.withLock { $0 } })
@@ -164,15 +179,15 @@ func concurrently<T: Sendable>(_ bodies: [@Sendable () -> T]) async -> [T] {
         #expect(fixture.approver.callCount == 0)
         locked.withLock { $0 = false }
         fixture.gate.updateSettings(hold)
-        #expect(fixture.gate.open(file, callerUID: getuid()) == .granted)
+        #expect(await fixture.gate.openOnWorker(file, callerUID: getuid()) == .granted)
         #expect(fixture.approver.callCount == 1)
     }
 
-    @Test func lockedScreenRejectsAWindowGrantBeforeTheLockNotificationArrives() throws {
+    @Test func lockedScreenRejectsAWindowGrantBeforeTheLockNotificationArrives() async throws {
         let locked = Mutex(false)
         let fixture = try GateFixture(settings: hold, sharedPromptQueue: true, isScreenLocked: { locked.withLock { $0 } })
         let file = fixture.ref(fixture.entries[0])
-        #expect(fixture.gate.open(file, callerUID: getuid()) == .granted)
+        #expect(await fixture.gate.openOnWorker(file, callerUID: getuid()) == .granted)
         locked.withLock { $0 = true }
         #expect(fixture.gate.open(file, callerUID: getuid()) == .refused(.denied))
         #expect(fixture.approver.callCount == 1)
@@ -190,19 +205,19 @@ func concurrently<T: Sendable>(_ bodies: [@Sendable () -> T]) async -> [T] {
         #expect(fixture.approver.callCount == 0)
     }
 
-    @Test func lateScreenLockDoesNotStartCoolOff() throws {
+    @Test func lateScreenLockDoesNotStartCoolOff() async throws {
         let fixture = try GateFixture(step: .after(0, .screenLocked), settings: hold)
         let file = fixture.ref(fixture.entries[0])
-        #expect(fixture.gate.open(file, callerUID: getuid()) == .refused(.denied))
+        #expect(await fixture.gate.openOnWorker(file, callerUID: getuid()) == .refused(.denied))
         fixture.approver.set(.approve)
-        #expect(fixture.gate.open(file, callerUID: getuid()) == .granted)
+        #expect(await fixture.gate.openOnWorker(file, callerUID: getuid()) == .granted)
     }
 
-    @Test func lockBeforePromptDeniesInsteadOfTimingOut() throws {
+    @Test func lockBeforePromptDeniesInsteadOfTimingOut() async throws {
         let locked = Mutex(false)
         let fixture = try GateFixture(settings: hold, sharedPromptQueue: true, isScreenLocked: { locked.withLock { $0 } })
         let file = fixture.ref(fixture.entries[0])
-        let decision = fixture.gate.open(file, callerUID: getuid()) {
+        let decision = await fixture.gate.openOnWorker(file, callerUID: getuid()) {
             locked.withLock { $0 = true }
             return .none
         }
@@ -211,10 +226,10 @@ func concurrently<T: Sendable>(_ bodies: [@Sendable () -> T]) async -> [T] {
         #expect(fixture.approver.callCount == 0)
     }
 
-    @Test func denialStartsCoolOff() throws {
+    @Test func denialStartsCoolOff() async throws {
         let fixture = try GateFixture(step: .deny, settings: hold)
         let entry = fixture.entries[0]
-        #expect(fixture.gate.open(fixture.ref(entry), callerUID: getuid()) == .refused(.denied))
+        #expect(await fixture.gate.openOnWorker(fixture.ref(entry), callerUID: getuid()) == .refused(.denied))
         fixture.approver.set(.approve)
         #expect(fixture.gate.open(fixture.ref(entry), callerUID: getuid()) == .refused(.coolOff))
         #expect(fixture.approver.callCount == 1)
@@ -222,11 +237,11 @@ func concurrently<T: Sendable>(_ bodies: [@Sendable () -> T]) async -> [T] {
         #expect(fixture.grants.liveGrant(entry.id) == nil)
     }
 
-    @Test func unansweredPromptTimesOutAndCoolsOff() throws {
+    @Test func unansweredPromptTimesOutAndCoolsOff() async throws {
         let fixture = try GateFixture(step: .after(30, .approved), settings: GateSettings(mode: .hold, hold: 0.5, window: 5))
         let entry = fixture.entries[0]
         let start = Date()
-        #expect(fixture.gate.open(fixture.ref(entry), callerUID: getuid()) == .refused(.timedOut))
+        #expect(await fixture.gate.openOnWorker(fixture.ref(entry), callerUID: getuid()) == .refused(.timedOut))
         #expect(Date().timeIntervalSince(start) < 6)
         #expect(fixture.grants.inCoolOff(entry.id))
         #expect(fixture.events(.timeout) == 1)
@@ -263,16 +278,14 @@ func concurrently<T: Sendable>(_ bodies: [@Sendable () -> T]) async -> [T] {
         let results: [GateDecision?] = await concurrently([
             { gate.open(active, callerUID: uid) },
             {
-                guard promptStarted.wait(timeout: .now() + .seconds(15)) == .success else {
-                    Issue.record("The first prompt did not start.")
-                    return nil
-                }
+                guard promptStarted.wait(timeout: .now() + .seconds(15)) == .success else { return nil }
                 var queuedSettings = settings
                 queuedSettings.queueWait = 0.5
                 gate.updateSettings(queuedSettings)
                 return gate.open(queued, callerUID: uid)
             },
         ])
+        #expect(results[1] != nil, "The first prompt did not start.")
         #expect(results == [.refused(.timedOut), .refused(.timedOut)])
         #expect(approver.callCount == 1)
         #expect(fixture.grants.inCoolOff(active.id))
@@ -289,7 +302,7 @@ func concurrently<T: Sendable>(_ bodies: [@Sendable () -> T]) async -> [T] {
         }
         while fixture.approver.callCount == 0 { try await Task.sleep(for: .milliseconds(5)) }
         let start = Date()
-        #expect(fixture.gate.open(fixture.ref(entry), callerUID: getuid()) == .refused(.timedOut))
+        #expect(await fixture.gate.openOnWorker(fixture.ref(entry), callerUID: getuid()) == .refused(.timedOut))
         #expect(Date().timeIntervalSince(start) < 1.2, "the open waits at most open_queue_seconds")
         #expect(!fixture.grants.inCoolOff(entry.id))
         let timeouts = AuditLog.entries(at: fixture.audit.url).filter { $0["event"] == .string("timeout") }
@@ -297,7 +310,7 @@ func concurrently<T: Sendable>(_ bodies: [@Sendable () -> T]) async -> [T] {
         _ = await other.value
         #expect(fixture.approver.callCount == 1, "the open's prompt never showed")
         fixture.approver.set(.approve)
-        #expect(fixture.gate.open(fixture.ref(entry), callerUID: getuid()) == .granted)
+        #expect(await fixture.gate.openOnWorker(fixture.ref(entry), callerUID: getuid()) == .granted)
     }
 
     @Test func aPromptGetsItsFullAnswerTimeAfterWaitingBehindAnotherPrompt() async throws {
@@ -380,11 +393,11 @@ func concurrently<T: Sendable>(_ bodies: [@Sendable () -> T]) async -> [T] {
         #expect(VaultVolume.filePermissions(0o4755) == 0o700)
     }
 
-    @Test func readsNeedAGatedHandleAndALiveGrant() throws {
+    @Test func readsNeedAGatedHandleAndALiveGrant() async throws {
         let fixture = try GateFixture(settings: GateSettings(mode: .hold, hold: 1, window: 5))
         let entry = fixture.entries[1]
         #expect(throws: Errno.permissionDenied) { try fixture.readAll(handle: 42, size: 10).get() }
-        let handle = try fixture.volume.open(path: fixture.path(entry), flags: O_RDONLY, callerUID: getuid()).get()
+        let handle = try await fixture.volume.openOnWorker(path: fixture.path(entry), flags: O_RDONLY, callerUID: getuid()).get()
         #expect(try fixture.readAll(handle: handle, size: entry.size).get() == fixture.contents[entry.id])
 
         var part = [UInt8](repeating: 0, count: 100)
@@ -438,7 +451,7 @@ func concurrently<T: Sendable>(_ bodies: [@Sendable () -> T]) async -> [T] {
         #expect(try fixture.volume.attributes(path: fixture.path(removed)).get().kind == .file)
     }
 
-    @Test func eachLinkHasItsOwnFolderAndThePromptNamesWhereTheLinkIsNow() throws {
+    @Test func eachLinkHasItsOwnFolderAndThePromptNamesWhereTheLinkIsNow() async throws {
         let fixture = try GateFixture(settings: GateSettings(mode: .hold, hold: 1, window: 5), sizes: [40])
         let entry = fixture.entries[0]
         let moved = fixture.home.url.appending(path: "moved-link")
@@ -446,7 +459,7 @@ func concurrently<T: Sendable>(_ bodies: [@Sendable () -> T]) async -> [T] {
 
         let names = try fixture.volume.directoryEntries(path: "/").get()
         #expect(Set(names) == Set([".", "..", VaultVolume.neverIndexName, entry.linkID]))
-        let handle = try fixture.volume.open(path: fixture.path(entry), flags: O_RDONLY, callerUID: getuid()).get()
+        let handle = try await fixture.volume.openOnWorker(path: fixture.path(entry), flags: O_RDONLY, callerUID: getuid()).get()
         #expect(try fixture.readAll(handle: handle, size: entry.size).get() == fixture.contents[entry.id])
         let prompts = AuditLog.entries(at: fixture.audit.url).filter { $0["event"] == .string("prompt") }
         #expect(prompts.map { $0["file"] } == [.string("~/moved-link")])

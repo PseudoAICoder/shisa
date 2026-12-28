@@ -223,7 +223,7 @@ final class RecordingReporter: EventReporter {
     @Test func holdModeAndDenialDoNotNotify() async throws {
         let reporter = RecordingReporter()
         let hold = try GateFixture(settings: GateSettings(mode: .hold, hold: 2, window: 5), events: reporter)
-        #expect(hold.gate.open(hold.ref(hold.entries[0]), callerUID: getuid()) == .granted)
+        #expect(await hold.gate.openOnWorker(hold.ref(hold.entries[0]), callerUID: getuid()) == .granted)
         let denied = try GateFixture(step: .deny, settings: GateSettings(mode: .retry, hold: 2, window: 5), events: reporter)
         #expect(denied.gate.open(denied.ref(denied.entries[0]), callerUID: getuid()) == .refused(.awaitingApproval))
         try await Task.sleep(for: .milliseconds(300))
