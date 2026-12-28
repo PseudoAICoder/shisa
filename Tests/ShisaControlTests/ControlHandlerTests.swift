@@ -146,30 +146,36 @@ import Testing
         let entry = try await rig.setUpProtected("a", sampleContent(5))
         let before = rig.unlocker.callCount
         rig.unlocker.locked.withLock { $0 = true }
-        let response = await rig.call(.approve(selection: FileSelection(paths: [entry.path]), seconds: 60))
+        let response = await rig.call(.approve(selection: FileSelection(paths: [entry.path]), seconds: 60, endOnLock: false))
         #expect(isErrorCode(response, .denied))
         #expect(rig.unlocker.callCount == before)
         #expect(rig.liveContent(entry) == nil)
     }
 
-    @Test func approveCreatesGrantsThroughTheUnlockerOnly() async throws {
+    @Test(arguments: [true, false])
+    func approveAppliesTheRequestedLockPolicy(_ endOnLock: Bool) async throws {
         let rig = try ControlRig()
         let first = sampleContent(40)
         let second = sampleContent(41)
         let a = try await rig.setUpProtected("a", first, groups: ["g"])
         let b = try await rig.setUpProtected("b", second, groups: ["g"])
         rig.unlocker.calls.withLock { $0.removeAll() }
-        let response = await rig.call(.approve(selection: FileSelection(groups: ["g"]), seconds: 600))
+        let response = await rig.call(.approve(selection: FileSelection(groups: ["g"]), seconds: 600, endOnLock: endOnLock))
         guard case .granted(let infos) = response else {
             Issue.record("expected grants, got \(response)")
             return
         }
         #expect(infos.count == 2)
-        #expect(infos.allSatisfy { $0.source == .approve })
+        #expect(infos.allSatisfy { $0.source == .approve && $0.endOnLock == endOnLock })
+        #expect(rig.lastRequest?.reason == .approve(endOnLock: endOnLock))
         #expect(rig.unlocker.callCount == 1)
         #expect(rig.unlocker.calls.withLock { $0[0].files.count } == 2)
         #expect(rig.liveContent(a) == first)
         #expect(rig.liveContent(b) == second)
+        let ended = rig.grants.endForScreenLock()
+        #expect(ended.count == (endOnLock ? 2 : 0))
+        #expect(rig.liveContent(a) == (endOnLock ? nil : first))
+        #expect(rig.liveContent(b) == (endOnLock ? nil : second))
     }
 
     @Test func approveIsCappedByTheConfiguredMaximum() async throws {

@@ -156,13 +156,13 @@ struct LockCommand: VaultCommand {
 struct ApproveCommand: VaultCommand {
     static let doc = CommandDoc(
         details: [
-            "While the approval is live, any program of this user can read the files. Prefer `shisa run`, which ends the approval when its command exits. `shisa lock` ends it early.",
+            "While the approval is active, any program under your account can read the files. By default, the approval ends when the screen locks, the Mac sleeps, or you switch users. Use `--keep-on-lock` to keep the approval through these events. Use `shisa lock` to end access early.",
             "A file in a group that is marked to unlock together brings the other active files of that group into the same approval (see `shisa group`). The Shisa dialog lists the requested files and the other files that unlock with them.",
         ],
-        changes: "makes the files readable until the time is up.",
+        changes: "makes the files readable for up to the approved time.",
         person: PersonStep(action: "Approve with Touch ID.", enforcedBy: "Touch ID"),
         examples: [
-            Example(command: "shisa approve -g aws --for 30m", result: "Make every file in the group aws readable for 30 minutes."),
+            Example(command: "shisa approve -g aws --for 30m", result: "Make every file in the group aws readable for up to 30 minutes."),
             Example(command: "shisa approve ~/.netrc", result: "Make ~/.netrc readable for the normal window."),
             Example(command: "shisa approve -d ~/.aws", result: "Make every protected file directly in ~/.aws readable for the normal window."),
         ],
@@ -170,7 +170,7 @@ struct ApproveCommand: VaultCommand {
 
     static let configuration = CommandConfiguration(
         commandName: "approve",
-        abstract: "Approve files ahead of time, so opening them raises no prompt until the time is up.",
+        abstract: "Approve access to protected files for a limited time.",
         discussion: doc.discussion
     )
 
@@ -179,6 +179,7 @@ struct ApproveCommand: VaultCommand {
     @Option(name: [.customShort("d"), .customLong("dir")], help: ArgumentHelp("Approve every protected file directly in this folder. Can be repeated.", valueName: "dir"))
     var dir: [String] = []
     @Option(name: .customLong("for"), help: ArgumentHelp("How long, such as 10m or 2h. Default: the normal window.", valueName: "duration")) var duration: String?
+    @Flag(help: "Keep the approval when the screen locks, the Mac sleeps, or you switch users.") var keepOnLock = false
 
     func validate() throws {
         guard !paths.isEmpty || !group.isEmpty || !dir.isEmpty else { throw ValidationError("name a PATH, a group with -g or a folder with -d") }
@@ -188,6 +189,6 @@ struct ApproveCommand: VaultCommand {
     func run(using client: VaultClient) throws {
         let seconds = try duration.map(DurationParser.seconds)
         let selection = VaultClient.selection(paths.map(client.url), groups: group, folders: dir.map(client.url))
-        try client.approve(selection, seconds: seconds).lines.forEach(Console.out)
+        try client.approve(selection, seconds: seconds, endOnLock: !keepOnLock).lines.forEach(Console.out)
     }
 }

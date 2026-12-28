@@ -177,7 +177,7 @@ enum CLIReference {
         out.append("")
         out.append("1. `shisa doctor --json`: fix every failed check before the other commands.")
         out.append("2. `shisa status --json` and `shisa list --json`: see what is stored and what is readable now.")
-        out.append("3. `shisa run -g GROUP -- COMMAND`: give a command its files for as long as it runs. Prefer it to `shisa approve`, which keeps files readable until the time is up.")
+        out.append("3. `shisa run -g GROUP -- COMMAND`: give a command its files for as long as it runs. Prefer it to `shisa approve`, which gives access for a set time.")
         out.append("4. `shisa lock`: end every approval when the work is done.")
         out.append("")
         out.append("## Exit codes")

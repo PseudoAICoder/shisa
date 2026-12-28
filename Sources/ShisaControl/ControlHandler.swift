@@ -164,8 +164,8 @@ package final class ControlHandler: ControlRequestHandling {
             peer.send(respond { try purgeVersions(fileIDs: fileIDs, peer: peer) })
         case .unprotect(let selection):
             peer.send(respond { try unprotect(selection, peer: peer) })
-        case .approve(let selection, let seconds):
-            peer.send(respond { try approve(selection, seconds: seconds, peer: peer) })
+        case .approve(let selection, let seconds, let endOnLock):
+            peer.send(respond { try approve(selection, seconds: seconds, endOnLock: endOnLock, peer: peer) })
         case .lease(let selection, let seconds, let endOnLock, let command):
             lease(selection, seconds: seconds, endOnLock: endOnLock, command: command, peer: peer)
         case .lock:
@@ -856,17 +856,20 @@ package final class ControlHandler: ControlRequestHandling {
         try FileIO.fsyncDirectory(directory)
     }
 
-    private func approve(_ selection: FileSelection, seconds: Int?, peer: any ControlPeer) throws -> ControlResponse {
+    private func approve(_ selection: FileSelection, seconds: Int?, endOnLock: Bool, peer: any ControlPeer) throws -> ControlResponse {
         let targets = try resolve(selection)
         let settings = config.withLock { $0 }
         let requested = seconds ?? settings.windowSeconds
         guard requested > 0 else { throw ControlFailure(.usage, "the duration must be positive") }
         let lifetime = min(requested, settings.maxApproveSeconds)
         let expansion = expand(targets)
-        let session = try requireApproval(targets, companions: expansion, reason: .approve, seconds: lifetime, source: "approve", peer: peer)
+        let session = try requireApproval(targets, companions: expansion, reason: .approve(endOnLock: endOnLock),
+                                          seconds: lifetime, source: "approve", peer: peer)
         let decrypted = try decryptAll(session, Unlocking.all(targets, expansion), source: "approve")
         let until = Date().addingTimeInterval(TimeInterval(lifetime))
-        grants.add(decrypted.map { NewGrant(fileID: $0.0.target.file.id, plaintext: $0.1, source: .approve, expiry: .at(until)) }).forEach(recordEnd)
+        grants.add(decrypted.map { unlocking, plaintext in
+            NewGrant(fileID: unlocking.target.file.id, plaintext: plaintext, source: .approve, expiry: .at(until), endOnLock: endOnLock)
+        }).forEach(recordEnd)
         for (unlocking, _) in decrypted {
             audit.record(.approved, file: unlocking.target.path,
                          unlocking.fields(["source": .string("approve"), "seconds": .number(Double(lifetime))]))

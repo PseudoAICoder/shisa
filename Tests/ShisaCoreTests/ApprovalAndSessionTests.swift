@@ -40,11 +40,11 @@ let kubeconfig = FileRef(id: "1122334455667788", path: "~/.kube/config")
     }
 
     @Test func approveNamesThePathOrTheGroup() {
-        #expect(PromptText.reason(for: approvalRequest([credentials], .approve, seconds: 600))
+        #expect(PromptText.reason(for: approvalRequest([credentials], .approve(), seconds: 600))
             == "unlock ~/.aws/credentials for 10 minutes")
-        #expect(PromptText.reason(for: approvalRequest([credentials, awsConfig], .approve, seconds: 28800))
+        #expect(PromptText.reason(for: approvalRequest([credentials, awsConfig], .approve(), seconds: 28800))
             == "unlock 2 files (aws) for 8 hours")
-        #expect(PromptText.reason(for: approvalRequest([kubeconfig, credentials], .approve, seconds: 5400))
+        #expect(PromptText.reason(for: approvalRequest([kubeconfig, credentials], .approve(), seconds: 5400))
             == "unlock 2 files (~/.kube/config) for 1 hour 30 minutes")
     }
 
@@ -67,11 +67,11 @@ let kubeconfig = FileRef(id: "1122334455667788", path: "~/.kube/config")
 
     @Test func approveAndRunCountTheAddedFiles() {
         let companions = Companions(files: [awsConfig, kubeconfig], groups: ["aws"])
-        let approve = ApprovalRequest(files: [credentials], companions: companions, reason: .approve, requestedSeconds: 3600, created: Date())
+        let approve = ApprovalRequest(files: [credentials], companions: companions, reason: .approve(), requestedSeconds: 3600, created: Date())
         #expect(PromptText.reason(for: approve) == "unlock ~/.aws/credentials, ~/.aws/config and ~/.kube/config (aws) for 1 hour")
         let crowded = ApprovalRequest(files: [credentials], companions: Companions(files: [awsConfig, kubeconfig, Self.gcpKey, Self.both],
                                                                                     groups: ["aws"]),
-                                      reason: .approve, requestedSeconds: 3600, created: Date())
+                                      reason: .approve(), requestedSeconds: 3600, created: Date())
         #expect(PromptText.reason(for: crowded) == "unlock ~/.aws/credentials and 4 other files (aws) for 1 hour")
         let run = ApprovalRequest(files: [credentials, Self.both], companions: Companions(files: [awsConfig], groups: ["aws"]),
                                   reason: .run(commandLine: ["terraform", "apply"]), requestedSeconds: 3600, created: Date())
@@ -81,15 +81,15 @@ let kubeconfig = FileRef(id: "1122334455667788", path: "~/.kube/config")
         #expect(PromptText.reason(for: mixed) == "unlock 3 files (gcp, aws) for deploy")
         let plain = FileRef(id: "445566778899aabb", path: "~/.netrc")
         let unrelated = ApprovalRequest(files: [plain, Self.gcpKey], companions: Companions(files: [credentials], groups: ["aws"]),
-                                        reason: .approve, requestedSeconds: 60, created: Date())
+                                        reason: .approve(), requestedSeconds: 60, created: Date())
         #expect(PromptText.reason(for: unrelated) == "unlock 3 files (~/.netrc, aws) for 1 minute")
     }
 
     @Test func aLabelNamesTheGroupsThatEveryFileShares() {
-        #expect(PromptText.reason(for: approvalRequest([credentials, Self.both], .approve, seconds: 60)) == "unlock 2 files (aws) for 1 minute")
-        #expect(PromptText.reason(for: approvalRequest([Self.both, Self.both], .approve, seconds: 60))
+        #expect(PromptText.reason(for: approvalRequest([credentials, Self.both], .approve(), seconds: 60)) == "unlock 2 files (aws) for 1 minute")
+        #expect(PromptText.reason(for: approvalRequest([Self.both, Self.both], .approve(), seconds: 60))
             == "unlock 2 files (aws, deploy, gcp) for 1 minute")
-        #expect(PromptText.reason(for: approvalRequest([Self.gcpKey, credentials], .approve, seconds: 60))
+        #expect(PromptText.reason(for: approvalRequest([Self.gcpKey, credentials], .approve(), seconds: 60))
             == "unlock 2 files (~/.config/gcloud/key.json) for 1 minute")
     }
 
@@ -238,6 +238,8 @@ final class RecordingReporter: EventReporter {
         let until = Date().addingTimeInterval(600)
         grants.add(fileID: "open", plaintext: try SecureBytes(count: 4), source: .open, expiry: .at(until))
         grants.add(fileID: "approve", plaintext: try SecureBytes(count: 4), source: .approve, expiry: .at(until))
+        grants.add(fileID: "approveKeepOnLock", plaintext: try SecureBytes(count: 4), source: .approve,
+                   expiry: .at(until), endOnLock: false)
         grants.add(fileID: "run", plaintext: try SecureBytes(count: 4), source: .run, expiry: .lease(id: UUID(), cap: until))
         grants.add(fileID: "runEndOnLock", plaintext: try SecureBytes(count: 4), source: .run,
                    expiry: .lease(id: UUID(), cap: until), endOnLock: true)
@@ -246,14 +248,14 @@ final class RecordingReporter: EventReporter {
     }
 
     @Test(arguments: SessionEvent.allCases)
-    func eventEndsWindowGrantsAndKeepsRunLeases(event: SessionEvent) throws {
+    func eventAppliesEachGrantLockPolicy(event: SessionEvent) throws {
         let home = try TempHome()
         let (grants, audit, handler) = try table(home)
         let plaintext = try #require(grants.liveGrant("open"))
         let ended = handler.handle(event)
         #expect(Set(ended.map(\.fileID)) == ["open", "approve", "runEndOnLock"])
         #expect(plaintext.wiped)
-        #expect(grants.liveGrants().map(\.fileID) == ["run"])
+        #expect(grants.liveGrants().map(\.fileID) == ["approveKeepOnLock", "run"])
         let lines = AuditLog.entries(at: audit.url)
         #expect(lines.count == 3)
         #expect(lines.allSatisfy { $0["event"] == .string("grant_end") && $0["reason"] == .string(event.rawValue) })

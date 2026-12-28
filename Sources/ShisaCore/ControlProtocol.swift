@@ -108,7 +108,7 @@ public enum ControlRequest: Equatable, Sendable {
     case purge(fileIDs: [String], allDeleted: Bool)
     case purgeVersions(fileIDs: [String])
     case unprotect(selection: FileSelection)
-    case approve(selection: FileSelection, seconds: Int?)
+    case approve(selection: FileSelection, seconds: Int?, endOnLock: Bool = true)
     case lease(selection: FileSelection, seconds: Int?, endOnLock: Bool, command: [String])
     case lock
     case reload
@@ -419,7 +419,8 @@ extension ControlRequest: Codable {
             self = .unprotect(selection: try c.decode(FileSelection.self, forKey: .selection))
         case .approve:
             self = .approve(selection: try c.decode(FileSelection.self, forKey: .selection),
-                            seconds: try c.decodeIfPresent(Int.self, forKey: .seconds))
+                            seconds: try c.decodeIfPresent(Int.self, forKey: .seconds),
+                            endOnLock: try c.decodeIfPresent(Bool.self, forKey: .endOnLock) ?? true)
         case .lease:
             self = .lease(selection: try c.decode(FileSelection.self, forKey: .selection),
                           seconds: try c.decodeIfPresent(Int.self, forKey: .seconds),
@@ -469,9 +470,10 @@ extension ControlRequest: Codable {
             try c.encode(fileIDs, forKey: .fileIDs)
         case .unprotect(let selection):
             try c.encode(selection, forKey: .selection)
-        case .approve(let selection, let seconds):
+        case .approve(let selection, let seconds, let endOnLock):
             try c.encode(selection, forKey: .selection)
             try c.encodeIfPresent(seconds, forKey: .seconds)
+            if !endOnLock { try c.encode(false, forKey: .endOnLock) }
         case .lease(let selection, let seconds, let endOnLock, let command):
             try c.encode(selection, forKey: .selection)
             try c.encodeIfPresent(seconds, forKey: .seconds)
@@ -616,7 +618,7 @@ public struct FileRef: Codable, Hashable, Sendable {
 
 public enum Reason: Codable, Equatable, Sendable {
     case open
-    case approve
+    case approve(endOnLock: Bool? = nil)
     case unprotect
     case run(commandLine: [String], endOnLock: Bool? = nil)
     case update

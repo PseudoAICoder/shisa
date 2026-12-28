@@ -70,8 +70,8 @@ public struct EndedGrant: Equatable, Sendable {
     public var reason: GrantEndReason
 }
 
-/// A grant to store: the content that one approval unlocked for one file. `endOnLock` only matters for `run` grants;
-/// `open` and `approve` grants always end on screen lock.
+/// The content that one approval unlocked for one file. An `open` grant always ends on screen lock.
+/// An `approve` grant ends on screen lock by default.
 public struct NewGrant: Sendable {
     public var fileID: String
     public var plaintext: SecureBytes
@@ -79,13 +79,15 @@ public struct NewGrant: Sendable {
     public var expiry: GrantExpiry
     public var endOnLock: Bool
 
-    public init(fileID: String, plaintext: SecureBytes, source: GrantSource, expiry: GrantExpiry, endOnLock: Bool = false) {
+    public init(fileID: String, plaintext: SecureBytes, source: GrantSource, expiry: GrantExpiry, endOnLock: Bool? = nil) {
         self.fileID = fileID
         self.plaintext = plaintext
         self.source = source
         self.expiry = expiry
-        self.endOnLock = endOnLock
+        self.endOnLock = endOnLock ?? (source != .run)
     }
+
+    fileprivate var endsOnLock: Bool { source == .open || endOnLock }
 }
 
 /// Live grants and the denial cool-off table. Thread-safe; callable from any thread.
@@ -158,20 +160,20 @@ public final class GrantTable: Sendable {
                     ended.append(state.finish(fileID: grant.fileID, grant: old, reason: .replaced))
                 }
                 state.grants[grant.fileID] = Grant(plaintext: grant.plaintext, source: grant.source, expiry: grant.expiry,
-                                                   endOnLock: grant.source == .run ? grant.endOnLock : true)
+                                                   endOnLock: grant.endsOnLock)
                 state.coolOff[grant.fileID] = nil
             }
             return ended
         })
         if !new.isEmpty, let observer = startObserver.withLock({ $0 }) {
             observer(new.map { GrantInfo(fileID: $0.fileID, source: $0.source, until: $0.expiry.deadline, leaseID: $0.expiry.leaseID,
-                                         endOnLock: $0.source == .run ? $0.endOnLock : true) })
+                                         endOnLock: $0.endsOnLock) })
         }
         return ended
     }
 
     @discardableResult
-    public func add(fileID: String, plaintext: SecureBytes, source: GrantSource, expiry: GrantExpiry, endOnLock: Bool = false) -> [EndedGrant] {
+    public func add(fileID: String, plaintext: SecureBytes, source: GrantSource, expiry: GrantExpiry, endOnLock: Bool? = nil) -> [EndedGrant] {
         add([NewGrant(fileID: fileID, plaintext: plaintext, source: source, expiry: expiry, endOnLock: endOnLock)])
     }
 
@@ -239,7 +241,7 @@ public final class GrantTable: Sendable {
         }
     }
 
-    /// Ends `open` and `approve` grants, and `run` grants whose lease asked to end on lock.
+    /// Ends grants whose policy requires them to end on lock.
     @discardableResult
     public func endForScreenLock(reason: GrantEndReason = .screenLock) -> [EndedGrant] {
         endWhere(reason: reason) { _, grant in grant.endOnLock }
