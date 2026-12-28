@@ -8,7 +8,7 @@ _(The Okinawa guardian lion-dog)_
 
 `shisa` makes it convenient to protect your sensitive credentials. It works at the file system level, so no additional integration is necessary.
 
-https://github.com/user-attachments/assets/d16c5512-97ac-41bc-864b-05031174e933
+https://github.com/user-attachments/assets/5dd34ca8-cf37-49ba-89dc-49f0f92291f3
 
 ## Install Shisa
 
