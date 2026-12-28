@@ -315,7 +315,7 @@ extension Integration {
             #expect(Harness.poll(timeout: 20) { folderProtects() == 4 }, "audit: \(vault.audit())")
             #expect(names.allSatisfy { vault.isLink(folder.appending(path: $0)) })
             #expect(intakePrompts(vault).count == 1, "one prompt for the burst: \(intakePrompts(vault))")
-            let groups = try vault.run(["group", "list"])
+            let groups = try vault.run(["groups", "list"])
             #expect(groups.stdout.contains("aws    4"), Comment(rawValue: groups.stdout))
         }
 

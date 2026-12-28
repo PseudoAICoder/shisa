@@ -14,7 +14,7 @@ struct ProtectCommand: VaultCommand {
             "Protect always asks for Touch ID first, for a file and for a folder, with or without groups. The prompt names the file, the folder and the groups. A refused prompt leaves the plain files as they are and creates no watch.",
             "When PATH is a folder, protect handles every file directly in it (not in subfolders) and watches the folder. A file larger than \(VaultStore.maxFileSizeText) stays plain; protect lists such files with the reason. When a tool rewrites a protected file, Shisa asks for Touch ID before it protects the new content. `shisa unprotect FOLDER` stops the watch.",
             "A watched folder asks for Touch ID before it protects a new file, and the file stays plain until you approve. Many new files at once (a git checkout, an unzip) give one prompt. A refused prompt leaves the files plain: `shisa status` lists them, and Shisa asks again for a file only when it changes. After a refused prompt, the folder waits 1 minute before its next prompt, then 2, 4 and 8 minutes, at most 15, while the refusals continue.",
-            "--group can be repeated: the file goes in each group. For a folder, the groups go to the files that are already protected directly in it, to the files that it protects now, and to each new file that you approve later. Protect does not change the groups of a file that is already protected; use `shisa group add`.",
+            "--group can be repeated: the file goes in each group. For a folder, the groups go to the files that are already protected directly in it, to the files that it protects now, and to each new file that you approve later. Protect does not change the groups of a file that is already protected; use `shisa groups add`.",
         ],
         changes: "encrypts the file into the vault, overwrites and removes the plain file, and puts a link at its path. For a folder, it does this for each file in the folder and keeps watching the folder.",
         person: PersonStep(action: "Approve with Touch ID: every protect asks, for a file or a folder, and a watched folder asks for its new files.", enforcedBy: "Touch ID"),
@@ -157,7 +157,7 @@ struct ApproveCommand: VaultCommand {
     static let doc = CommandDoc(
         details: [
             "While the approval is active, any program under your account can read the files. By default, the approval ends when the screen locks, the Mac sleeps, or you switch users. Use `--keep-on-lock` to keep the approval through these events. Use `shisa lock` to end access early.",
-            "A file in a group that is marked to unlock together brings the other active files of that group into the same approval (see `shisa group`). The Shisa dialog lists the requested files and the other files that unlock with them.",
+            "A file in a group that is marked to unlock together brings the other active files of that group into the same approval (see `shisa groups`). The Shisa dialog lists the requested files and the other files that unlock with them.",
         ],
         changes: "makes the files readable for up to the approved time.",
         person: PersonStep(action: "Approve with Touch ID.", enforcedBy: "Touch ID"),

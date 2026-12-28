@@ -35,21 +35,21 @@ import Testing
     }
 
     @Test func groupSubcommandsParse() throws {
-        let add = try #require(try Shisa.parseAsRoot(["group", "add", "aws", "~/.aws/config", "~/.aws/credentials"]) as? GroupAddCommand)
+        let add = try #require(try Shisa.parseAsRoot(["groups", "add", "aws", "~/.aws/config", "~/.aws/credentials"]) as? GroupAddCommand)
         #expect(add.group == "aws" && add.paths == ["~/.aws/config", "~/.aws/credentials"])
-        let remove = try #require(try Shisa.parseAsRoot(["group", "remove", "aws", "~/.aws/config"]) as? GroupRemoveCommand)
+        let remove = try #require(try Shisa.parseAsRoot(["groups", "remove", "aws", "~/.aws/config"]) as? GroupRemoveCommand)
         #expect(remove.group == "aws" && remove.paths == ["~/.aws/config"])
-        let mark = try #require(try Shisa.parseAsRoot(["group", "set", "aws", "--unlock-together"]) as? GroupSetCommand)
+        let mark = try #require(try Shisa.parseAsRoot(["groups", "set", "aws", "--unlock-together"]) as? GroupSetCommand)
         #expect(mark.group == "aws" && mark.unlockTogether)
-        let unmark = try #require(try Shisa.parseAsRoot(["group", "set", "aws", "--no-unlock-together"]) as? GroupSetCommand)
+        let unmark = try #require(try Shisa.parseAsRoot(["groups", "set", "aws", "--no-unlock-together"]) as? GroupSetCommand)
         #expect(!unmark.unlockTogether)
-        let list = try #require(try Shisa.parseAsRoot(["group", "list", "--json"]) as? GroupListCommand)
+        let list = try #require(try Shisa.parseAsRoot(["groups", "list", "--json"]) as? GroupListCommand)
         #expect(list.json)
     }
 
     @Test func groupSubcommandsRefuseMissingOrBadInput() {
-        for arguments in [["group", "add", "aws"], ["group", "remove", "aws"], ["group", "set", "aws"], ["group", "add", "a,b", "~/x"],
-                          ["group", "set", "", "--unlock-together"], ["group", "remove", "x\u{7}", "~/x"]] {
+        for arguments in [["groups", "add", "aws"], ["groups", "remove", "aws"], ["groups", "set", "aws"], ["groups", "add", "a,b", "~/x"],
+                          ["groups", "set", "", "--unlock-together"], ["groups", "remove", "x\u{7}", "~/x"]] {
             #expect(throws: (any Error).self) { try Shisa.parseAsRoot(arguments) }
         }
     }

@@ -46,7 +46,7 @@ import Testing
         #expect(AppAction.deleteFile.command?.line([.id: ["~/a\nb"]], layout: release) == nil)
         #expect(AppAction.lockNow.command?.line([:], layout: InstallLayout(identity: .officialFixture(.debug))) == "shisa-debug lock")
         #expect(AppAction.addToGroup.command?.line([.group: ["my group"], .path: ["~/a", "~/b"]], layout: release)
-            == "shisa group add 'my group' ~/a ~/b")
+            == "shisa groups add 'my group' ~/a ~/b")
     }
 }
 

@@ -91,7 +91,7 @@ dl.gl dd{margin:0;color:var(--ink)}
 <h2>Manage protected files</h2>
 <ul class="rules">
 <li><b>Replace the content.</b> First save the new content to a separate file. Use the action in the protected file’s row to select the new content, then approve the change. Shisa keeps the previous content as an encrypted version.</li>
-<li><b>Organize files in groups.</b> In <b>Groups</b>, add files that you often use together. With <b>Unlock together</b> on, approval for one file in the group also makes the other active files in that group readable.</li>
+<li><b>Organize files in groups.</b> In <b>Groups</b>, add files that you often use together. With <b>Unlock together</b> on, approval for one file in the group also makes the other active files in that group readable. In Terminal, use <code class="g" data-g="groupscommand">shisa groups</code> to manage groups. Run <code class="g" data-g="helpcommand">shisa help</code> to see all commands, or <code>shisa help groups</code> for group commands.</li>
 <li><b>Restore a deleted file.</b> Removing a protected link can mark the file as deleted. Shisa keeps the encrypted content so you can restore the link from <b>Files</b> when it still knows the original path.</li>
 <li><b>Remove protection.</b> Use the file’s row menu to put an ordinary file back at its original path. For a file in a watched folder, remove protection from the folder.</li>
 <li><b>Remove a deleted file permanently.</b> Use the action in the file’s row only when you no longer need its encrypted copy or previous versions.</li>
@@ -195,6 +195,8 @@ fse:["File System Extensions","The part of System Settings that controls which f
 recovery:["Recovery key","A secret that can decrypt a copy of your vault without the original Mac. Save it separately from the vault backup."],
 ssh:["SSH","Secure Shell is a way to connect to another computer. A private SSH key is a credential that Shisa can protect."],
 group:["Group","A named set of files. A group lets you approve access to several files together."],
+groupscommand:["shisa groups","The command that lists and manages groups of protected files."],
+helpcommand:["shisa help","The command that lists Shisa commands by purpose. Add a command name to get its instructions."],
 audit:["Audit log","A record of Shisa events such as approvals and refusals. It does not contain the contents of your credential files."],
 se:["Secure Enclave","A security processor that protects device keys. Shisa uses keys bound to this Mac for normal access to the vault.","https://support.apple.com/guide/security/secure-enclave-sec59b0b31ff/web"],
 root:["Root","The macOS account with full system privileges. An administrator can use these privileges to change system and user files."]
