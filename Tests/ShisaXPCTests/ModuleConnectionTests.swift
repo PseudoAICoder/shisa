@@ -13,6 +13,7 @@ private final class FakeDaemon: @unchecked Sendable {
     private let reply: Reply
     private var requests: [ModuleRequest] = []
     private var peers: [xpc_connection_t] = []
+    private var awaitingHello: Set<ObjectIdentifier> = []
     private var unanswered: [xpc_object_t] = []
     private var opened = 0
 
@@ -53,15 +54,31 @@ private final class FakeDaemon: @unchecked Sendable {
         xpc_connection_set_event_handler(peer) { [weak self] event in
             guard let self else { return }
             guard xpc_get_type(event) == XPC_TYPE_DICTIONARY else {
-                lock.withLock { peers.removeAll { $0 === connection } }
+                lock.withLock {
+                    awaitingHello.remove(ObjectIdentifier(connection))
+                    peers.removeAll { $0 === connection }
+                }
                 return
             }
             answer(event, on: connection)
         }
-        xpc_connection_activate(peer)
         lock.withLock {
             peers.append(peer)
+            awaitingHello.insert(ObjectIdentifier(peer))
             opened += 1
+            xpc_connection_activate(peer)
+        }
+        DispatchQueue.global().asyncAfter(deadline: .now() + .seconds(2)) { [weak self] in
+            self?.expireUngreetedPeer(connection)
+        }
+    }
+
+    private func expireUngreetedPeer(_ peer: xpc_connection_t) {
+        lock.withLock {
+            if awaitingHello.remove(ObjectIdentifier(peer)) != nil {
+                peers.removeAll { $0 === peer }
+                xpc_connection_cancel(peer)
+            }
         }
     }
 
@@ -71,7 +88,10 @@ private final class FakeDaemon: @unchecked Sendable {
               let request = try? ModuleWire.decode(ModuleRequest.self, from: Data(bytes: pointer, count: length)),
               let answer = xpc_dictionary_create_reply(message)
         else { return }
-        lock.withLock { requests.append(request) }
+        lock.withLock {
+            if request == .hello { awaitingHello.remove(ObjectIdentifier(connection)) }
+            requests.append(request)
+        }
         guard let reply = reply(request), let data = try? ModuleWire.encode(reply) else {
             lock.withLock { unanswered.append(answer) }
             return
