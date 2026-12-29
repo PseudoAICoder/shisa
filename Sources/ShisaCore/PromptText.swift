@@ -66,7 +66,7 @@ public enum PromptText {
         let total = files.count + companions.files.count
         let shared = sharedGroups(files)
         let added = companions.groups.filter { !shared.contains($0) }
-        let labels = (shared.isEmpty ? [firstPath(files)] : shared.map(clean)) + added.map(clean)
+        let labels = (shared.isEmpty ? [firstPath(files)] : shared.map(GroupName.display)) + added.map(GroupName.display)
         return "\(total) \(total == 1 ? "file" : "files") (\(labels.joined(separator: ", ")))"
     }
 
@@ -80,7 +80,7 @@ public enum PromptText {
         }
         let subject = returning.count == files.count ? "them" : "\(returning.count) of them"
         guard returning.allSatisfy({ Set($0.groups) == Set(first.groups) }) else {
-            return " and put \(subject) back in their groups (\(all.map(clean).joined(separator: ", ")))"
+            return " and put \(subject) back in their groups (\(all.map(GroupName.display).joined(separator: ", ")))"
         }
         return " and put \(subject) back in \(groupNames(all))"
     }
@@ -115,7 +115,7 @@ public enum PromptText {
     /// a count otherwise.
     static func withCompanions(_ files: [FileRef], _ companions: Companions) -> String {
         guard !companions.isEmpty else { return firstPath(files) }
-        let labels = " (\(companions.groups.map(clean).joined(separator: ", ")))"
+        let labels = " (\(companions.groups.map(GroupName.display).joined(separator: ", ")))"
         let count = companions.files.count
         guard count > namedCompanionLimit else {
             return listed([firstPath(files)] + companions.files.map { displayPath($0.path) }) + labels
@@ -138,7 +138,7 @@ public enum PromptText {
     }
 
     static func groupNames(_ groups: [String]) -> String {
-        let names = GroupName.normalized(groups).map(clean)
+        let names = GroupName.normalized(groups).map(GroupName.display)
         return names.count == 1 ? "the group \(names[0])" : "the groups \(names.joined(separator: ", "))"
     }
 

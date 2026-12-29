@@ -15,18 +15,23 @@ private func protect(_ fixture: VaultFixture, _ relative: String, groups: [Strin
 }
 
 @Suite struct GroupNameTests {
-    @Test(arguments: ["aws", "a", "my group", "gcp-prod_2", "ключ", String(repeating: "x", count: 64), "é🔑"])
+    @Test(arguments: ["aws", "a", "my group", "gcp-prod_2", "ключ", String(repeating: "x", count: 128),
+                      " é🔑 ", "中文,测试", "🧑‍💻", "a\nb", "a\u{202E}b", "   "])
     func validNames(_ name: String) {
         #expect(GroupName.isValid(name))
     }
 
     @Test func invalidNames() {
         #expect(throws: GroupNameError.empty) { try GroupName.validate("") }
-        #expect(throws: GroupNameError.tooLong(String(repeating: "x", count: 65))) { try GroupName.validate(String(repeating: "x", count: 65)) }
-        #expect(throws: GroupNameError.controlCharacter("a\nb")) { try GroupName.validate("a\nb") }
-        #expect(throws: GroupNameError.controlCharacter("a\u{202E}b")) { try GroupName.validate("a\u{202E}b") }
-        #expect(throws: GroupNameError.comma("aws,gcp")) { try GroupName.validate("aws,gcp") }
-        #expect(describeVaultError(GroupNameError.comma("a,b")) == "a group name cannot have a comma: a,b")
+        #expect(throws: GroupNameError.nullCharacter) { try GroupName.validate("a\u{0}b") }
+    }
+
+    @Test func displayDistinguishesDelimitersAndEscapesControlCharacters() {
+        #expect(GroupName.display("中文 🧑‍💻") == "中文 🧑‍💻")
+        #expect(GroupName.display(" 中文,测试* ") == "\" 中文,测试* \"")
+        #expect(GroupName.display("a\"b\\c") == #""a\"b\\c""#)
+        #expect(GroupName.display("a\nb\u{1B}\u{202E}\u{2028}") == #""a\u{a}b\u{1b}\u{202e}\u{2028}""#)
+        #expect(GroupName.display("-") == "\"-\"")
     }
 
     @Test func groupsAreSortedAndUnique() {
@@ -103,6 +108,24 @@ private func protect(_ fixture: VaultFixture, _ relative: String, groups: [Strin
         #expect(try count(fixture, "SELECT COUNT(*) FROM folder_groups") == 2)
         try fixture.store().removeFolder(path: folder.path)
         #expect(try count(fixture, "SELECT COUNT(*) FROM folder_groups") == 0)
+    }
+
+    @Test func filesFoldersAndGroupSettingsKeepSpecialCharacters() throws {
+        let group = " 中文,测试 🧑‍💻\na\u{202E}b "
+        let a = try protect(fixture, ".aws/credentials", groups: [group])
+        let b = try protect(fixture, ".aws/config")
+        let folder = try fixture.store().protectFolder(fixture.home.url.appending(path: ".aws"), groups: [group])
+        try fixture.database.addFiles([b.file.id], toGroup: group)
+        try fixture.database.setUnlockTogether(true, group: group)
+        let reopened = try fixture.vault.reopen()
+        let catalog = try reopened.catalog()
+        for stored in [catalog.file(id: a.file.id)?.groups.first, catalog.folder(path: folder.path)?.groups.first, catalog.groups.first?.name] {
+            #expect(try #require(stored).utf8.elementsEqual(group.utf8))
+        }
+        #expect(catalog.companions(of: a.file.id).map(\.id) == [b.file.id])
+        #expect(try reopened.removeFiles([b.file.id], fromGroup: group) == [b.file.id])
+        try reopened.deleteGroup(group)
+        #expect(try reopened.catalog().groupNames.isEmpty)
     }
 
     @Test func addAndRemoveMembers() throws {
@@ -205,6 +228,21 @@ private func protect(_ fixture: VaultFixture, _ relative: String, groups: [Strin
         try fixture.database.deleteGroup(composed)
 
         #expect(try fixture.database.catalog().groupNames.isEmpty)
+    }
+
+    @Test func removingMembersAndClearingMarksAcceptCanonicallyEquivalentNames() throws {
+        let composed = "\u{00E9}"
+        let decomposed = "e\u{0301}"
+        let a = try protect(fixture, ".aws/credentials", groups: [decomposed])
+        try fixture.database.setUnlockTogether(true, group: decomposed)
+
+        #expect(try fixture.database.removeFiles([a.file.id], fromGroup: composed) == [a.file.id])
+        try fixture.database.setUnlockTogether(false, group: composed)
+
+        let catalog = try fixture.vault.reopen().catalog()
+        #expect(catalog.file(id: a.file.id)?.groups.isEmpty == true)
+        #expect(catalog.groups.count == 1)
+        #expect(!catalog.isMarked(composed))
     }
 
     @Test func deletingAGroupRollsBackMembershipChangesIfTheMarkCannotBeDeleted() throws {

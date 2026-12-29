@@ -17,6 +17,22 @@ public enum ShellText {
         return plain ? text : quoted(text)
     }
 
+    /// A group name as one shell word. Octal byte escapes keep control characters off the command line.
+    public static func groupWord(_ name: String) -> String? {
+        guard GroupName.isValid(name) else { return nil }
+        guard name.unicodeScalars.contains(where: GroupName.needsEscape) else { return word(name) }
+        var word = "$'"
+        for scalar in name.unicodeScalars {
+            switch scalar {
+            case "\\", "'": word += "\\\(scalar)"
+            case let scalar where GroupName.needsEscape(scalar):
+                word += String(scalar).utf8.map { String(format: "\\%03o", $0) }.joined()
+            default: word.unicodeScalars.append(scalar)
+            }
+        }
+        return word + "'"
+    }
+
     /// `executable` and its `arguments`, each as one shell word, as one command line.
     public static func command(_ executable: String, _ arguments: [String]) -> String {
         ([executable] + arguments.map(word)).joined(separator: " ")

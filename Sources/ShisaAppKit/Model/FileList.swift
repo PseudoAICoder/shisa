@@ -48,8 +48,6 @@ public struct FileRow: Equatable, Identifiable, Sendable {
         }
     }
 
-    var groupNames: String { groups.joined(separator: ", ") }
-
     var oldVersionCount: Int {
         switch kind {
         case .file(let item), .deleted(let item): item.versions.count
@@ -138,7 +136,6 @@ public struct RowMenuItem: Equatable, Identifiable, Sendable {
 public enum RowMenu {
     static let noPath = "This file has no link, so no path names it"
     static let noLink = "This file has no link, so Shisa does not know where to put it back"
-    static let noGroup = "This file is in no group"
 
     /// The items in sections.
     public static func sections(_ row: FileRow) -> [[RowMenuItem]] {
@@ -155,8 +152,7 @@ public enum RowMenu {
             }
             return [
                 [RowMenuItem(.approveFile, "Approve for…", reason: path), RowMenuItem(.replaceContent, "Replace Content…", reason: path)],
-                [RowMenuItem(.addToGroup, "Add to Group…", reason: path),
-                 RowMenuItem(.removeFromGroup, "Remove from Group…", reason: path ?? (item.entry.file.groups.isEmpty ? noGroup : nil))],
+                [RowMenuItem(.editGroups, "Edit Groups…", reason: path)],
                 protection + [RowMenuItem(.deleteFile, "Delete")] + versionActions(item),
                 tools,
             ]

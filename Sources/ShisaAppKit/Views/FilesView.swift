@@ -5,82 +5,92 @@ import SwiftUI
 
 struct FilesView: View {
     let core: AppCore
+    @AppStorage("files.treeView") private var treeView = true
     @State private var closed: Set<String> = []
     @State private var selection: Set<FileRow.ID> = []
-    @State private var sortOrder: [KeyPathComparator<FileRow>] = []
+    @State private var sortOrder: [KeyPathComparator<PathRow>] = []
 
     private var files: FilesModel { core.files }
     private var isOff: Bool { !core.model.state.isOpen || core.actions.isBusy }
-    private var rows: [FileRow] {
-        let rows = files.rows
-        guard !sortOrder.isEmpty else { return rows }
-        return rows.sorted(using: sortOrder).map { row in
-            var row = row
-            row.children.sort(using: sortOrder)
-            return row
-        }
-    }
-
     var body: some View {
-        @Bindable var files = core.files
+        let rows = PathRow.files(files.rows, sort: sortOrder.first, closed: closed, treeView: treeView)
+        let selected = rows.filter { selection.contains($0.id) }.compactMap(\.editable)
         VStack(spacing: 0) {
-            HStack {
-                Button("Protect a File…", systemImage: "plus") { Task { await files.protectFile() } }
-                Button("Protect a Folder…", systemImage: "folder.badge.plus") { Task { await files.protectFolder() } }
-                Spacer()
-                Toggle("Show deleted files", isOn: $files.showsDeleted)
+            ViewThatFits(in: .horizontal) {
+                HStack {
+                    HStack { fileActions(selected) }.fixedSize()
+                    Spacer(minLength: 16)
+                    displayOptions
+                }
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack { fileActions(selected) }
+                    displayOptions
+                }
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
             .disabled(isOff)
             .padding(12)
             Divider()
-            table
+            table(rows, selected: selected)
+                .onChange(of: rows.map(\.id)) { _, ids in selection.formIntersection(ids) }
         }
         .task { await core.model.refresh() }
     }
 
-    private var table: some View {
-        Table(of: FileRow.self, selection: $selection, sortOrder: $sortOrder) {
-            TableColumn("Path", value: \.name) { row in
-                Label {
-                    Text(row.name).truncationMode(.middle)
-                } icon: {
-                    Image(systemName: row.symbol).foregroundStyle(row.isOpen ? .orange : .secondary)
-                }
-                .help(row.name)
+    private var displayOptions: some View {
+        @Bindable var files = core.files
+        return HStack(spacing: 16) {
+            Toggle("Tree view", isOn: $treeView)
+            Toggle("Show deleted", isOn: $files.showsDeleted)
+        }
+        .toggleStyle(.switch)
+        .controlSize(.mini)
+        .font(.body)
+        .fixedSize()
+    }
+
+    @ViewBuilder private func fileActions(_ selected: [FileRow]) -> some View {
+        Button("Protect a File…", systemImage: "plus") { Task { await files.protectFile() } }
+        Button("Protect a Folder…", systemImage: "folder.badge.plus") { Task { await files.protectFolder() } }
+        Button("Edit Groups…", systemImage: WindowPart.groups.symbol) { files.editGroups(selected) }
+            .disabled(selected.isEmpty)
+    }
+
+    private func table(_ rows: [PathRow], selected: [FileRow]) -> some View {
+        Table(of: PathRow.self, selection: $selection, sortOrder: $sortOrder) {
+            TableColumn("Path", value: \.path) { row in
+                TreeLabel(row: row, closed: $closed)
             }
             .width(min: 180, ideal: 215)
-            TableColumn("Groups", value: \.groupNames) { row in Text(row.groupNames).foregroundStyle(.secondary) }
-                .width(min: 60, ideal: 75)
-            TableColumn("State", value: \.state) { row in Text(row.state).monospacedDigit().help(FolderSkipText.help(row)) }
-                .width(min: 90, ideal: 115)
-            TableColumn("Old versions") { row in
-                if row.oldVersionCount > 0 {
-                    Text(row.oldVersionCount, format: .number).monospacedDigit()
+            TableColumn("Groups", value: \.groups) { row in
+                let label = row.groups.label
+                Text(label).foregroundStyle(.secondary).help(label)
+            }
+            .width(min: 60, ideal: 100)
+            TableColumn("State", value: \.state) { row in
+                if let file = row.file {
+                    Text(file.isOpen ? "Open" : row.state)
+                        .accessibilityLabel(row.state)
+                        .help(FolderSkipText.help(file))
                 }
             }
-            .width(min: 90, ideal: 90)
+            .width(60)
+            TableColumn("Old versions", value: \.versions) { row in
+                if row.versions > 0 { Text(row.versions, format: .number).monospacedDigit() }
+            }
+            .width(84)
         } rows: {
             ForEach(rows) { row in
-                if case .folder = row.kind {
-                    DisclosureTableRow(row, isExpanded: expansion(row)) {
-                        ForEach(row.children) { child in tableRow(child) }
+                TableRow(row).contextMenu {
+                    if let file = row.file {
+                        RowMenuContent(row: file, core: core, selected: selection.contains(row.id) ? selected : [file])
+                            .disabled(isOff)
                     }
-                    .contextMenu { RowMenuContent(row: row, core: core).disabled(isOff) }
-                } else {
-                    tableRow(row)
                 }
             }
         }
         .lineLimit(1)
-        .overlay { if files.rows.isEmpty { empty } }
-    }
-
-    private func tableRow(_ row: FileRow) -> some TableRowContent<FileRow> {
-        TableRow(row).contextMenu { RowMenuContent(row: row, core: core).disabled(isOff) }
-    }
-
-    private func expansion(_ row: FileRow) -> Binding<Bool> {
-        Binding { !closed.contains(row.id) } set: { if $0 { closed.remove(row.id) } else { closed.insert(row.id) } }
+        .overlay { if rows.isEmpty { empty } }
     }
 
     @ViewBuilder private var empty: some View {
@@ -151,6 +161,7 @@ private enum FolderSkipText {
 private struct RowMenuContent: View {
     let row: FileRow
     let core: AppCore
+    let selected: [FileRow]
 
     var body: some View {
         ForEach(Array(RowMenu.sections(row).enumerated()), id: \.offset) { section in
@@ -171,10 +182,39 @@ private struct RowMenuContent: View {
     }
 
     private func button(_ item: RowMenuItem) -> some View {
-        Button { Task { await core.files.choose(item, row) } } label: {
+        Button {
+            if item.action == .editGroups { core.files.editGroups(selected) }
+            else { Task { await core.files.choose(item, row) } }
+        } label: {
             Text(item.title)
             if let reason = item.reason { Text(reason) }
         }
         .disabled(!item.isEnabled)
+    }
+}
+
+struct TreeLabel: View {
+    let row: PathRow
+    @Binding var closed: Set<String>
+
+    var body: some View {
+        HStack(spacing: 5) {
+            if row.expandable {
+                let collapsed = closed.contains(row.id)
+                Button {
+                    if collapsed { closed.remove(row.id) } else { closed.insert(row.id) }
+                } label: {
+                    Image(systemName: collapsed ? "chevron.right" : "chevron.down")
+                        .font(.caption.bold()).frame(width: 14, height: 18).contentShape(Rectangle())
+                }
+                .buttonStyle(.borderless)
+                .accessibilityLabel(collapsed ? "Expand \(row.path)" : "Collapse \(row.path)")
+            }
+            Image(systemName: row.file?.symbol ?? (row.expandable ? "folder" : "lock"))
+                .foregroundStyle(row.file?.isOpen == true ? Color.orange : .secondary)
+            Text(row.title).lineLimit(1).truncationMode(.middle)
+        }
+        .padding(.leading, CGFloat(row.depth) * 18)
+        .help(row.path)
     }
 }

@@ -3,28 +3,48 @@ import SwiftUI
 import ShisaRelease
 
 struct SettingsView: View {
+    private enum Page { case general, configurations }
+
     let core: AppCore
+    @State private var page: Page = .general
 
     var body: some View {
         Form {
-            Section("Menu bar") { MenuBarIconChoice(model: core.model) }
-            Section("Notifications") { NotificationChoice(core: core) }
-            if let status = core.updates.channels {
-                Section("Update channel") { UpdateChannelChoice(model: core.updates, status: status) }
-            }
-            BackupSettingsView(model: core.backups, platform: core.platform)
-            VaultSettingsView(model: core.settings)
-            Section("Shisa app") {
-                LabeledContent {
-                    Button("Quit Shisa") { core.platform.quit() }
-                        .disabled(core.settings.isBusy || core.backups.isWorking)
-                } label: {
-                    Text("Quit the app")
-                    Text("Your files stay protected. The app starts again at the next login, or when it must tell you something.")
-                }
+            switch page {
+            case .general: general
+            case .configurations: VaultSettingsView(model: core.settings)
             }
         }
         .formStyle(.grouped)
+        .toolbar {
+            ToolbarItem(placement: .principal) {
+                Picker("Settings", selection: $page) {
+                    Text("General").tag(Page.general)
+                    Text("Configurations").tag(Page.configurations)
+                }
+                .labelsHidden()
+                .pickerStyle(.segmented)
+                .fixedSize()
+            }
+        }
+    }
+
+    @ViewBuilder private var general: some View {
+        Section("Menu bar") { MenuBarIconChoice(model: core.model) }
+        Section("Notifications") { NotificationChoice(core: core) }
+        if let status = core.updates.channels {
+            Section("Update channel") { UpdateChannelChoice(model: core.updates, status: status) }
+        }
+        BackupSettingsView(model: core.backups, platform: core.platform)
+        Section("Shisa app") {
+            LabeledContent {
+                Button("Quit Shisa") { core.platform.quit() }
+                    .disabled(core.settings.isBusy || core.backups.isWorking)
+            } label: {
+                Text("Quit the app")
+                Text("Your files stay protected. The app starts again at the next login, or when it must tell you something.")
+            }
+        }
     }
 }
 

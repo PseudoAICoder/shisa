@@ -238,6 +238,14 @@ import Testing
 
 @MainActor
 @Suite struct ActivityModelTests {
+    @Test func backupFailuresAppearInTheFailedFilter() {
+        let entry = AuditEntry(line: Data(#"{"event":"backup_failed","source":"scheduled"}"#.utf8))
+        let row = ActivityRow(id: 0, entry: entry)
+        #expect(row.event == "Backup failed")
+        #expect(row.symbol != nil)
+        #expect(AuditFilter(result: .failed).accepts(entry))
+    }
+
     func write(_ lines: [String], to url: URL) throws {
         try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
         let old = (try? Data(contentsOf: url)) ?? Data()
