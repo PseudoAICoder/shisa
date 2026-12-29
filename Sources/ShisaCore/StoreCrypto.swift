@@ -344,6 +344,11 @@ public enum StoreCrypto {
         try checkHeader(document, expectedID: expectedID)
         let recipient = recovery.publicKeys.hybridRecipient
         let wraps = try candidates(document, type: recipient.type) { $0.type == recipient.type }
+        return try unwrapRecoveryKey(wraps, id: expectedID, recovery: recovery)
+    }
+
+    static func unwrapRecoveryKey(_ wraps: [WrappedCandidate], id expectedID: String, recovery: RecoveryKey) throws -> SymmetricKey {
+        let recipient = recovery.publicKeys.hybridRecipient
         for candidate in wraps {
             guard candidate.kem.count == mlkemCiphertextSize,
                   let epk = try? Curve25519.KeyAgreement.PublicKey(rawRepresentation: candidate.epk),

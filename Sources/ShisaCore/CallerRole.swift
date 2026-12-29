@@ -48,7 +48,7 @@ public struct RoleRules: Equatable, Sendable {
 
     static let app = RoleRules(
         operations: [
-            .status, .list, .groupList, .subscribe, .shown, .lock, .reload, .initialize,
+            .backup, .status, .list, .groupList, .subscribe, .shown, .lock, .reload, .initialize,
             .protect, .protectFolder, .update, .unprotect, .delete, .undelete, .purge, .purgeVersions, .approve,
             .groupAdd, .groupRemove, .groupDelete, .groupSet,
         ],

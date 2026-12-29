@@ -12,9 +12,10 @@ import Testing
     let failed = DoctorReport(checks: [DoctorCheck(.mount, status: .fail, detail: "")])
 
     func facts(_ state: AppState, agents: AgentState = .enabled, confirmed: Bool = true,
-               mark: RecoveryKeyMark = .unknown, holdsKey: Bool = false, doctor: DoctorReport? = nil) -> SetupFacts {
+               mark: RecoveryKeyMark = .unknown, holdsKey: Bool = false, doctor: DoctorReport? = nil,
+               completedBackupStep: Bool = false) -> SetupFacts {
         SetupFacts(daemonAgent: agents, appAgent: agents, state: state, fileSystemProbe: confirmed ? .on : nil,
-                   keyMark: mark, holdsKey: holdsKey, doctor: doctor)
+                   keyMark: mark, holdsKey: holdsKey, doctor: doctor, completedBackupStep: completedBackupStep)
     }
 
     @Test func theStepsComeInOrder() {
@@ -23,7 +24,8 @@ import Testing
         #expect(facts(noVault).current == .vault)
         #expect(facts(open, mark: .stored).vaultStep == .checking)
         #expect(facts(open, mark: .stored, doctor: failed).current == .vault)
-        #expect(facts(open, mark: .stored, doctor: passed).current == .notifications)
+        #expect(facts(open, mark: .stored, doctor: passed).current == .backups)
+        #expect(facts(open, mark: .stored, doctor: passed, completedBackupStep: true).current == .notifications)
         var finished = open
         finished.setupFinished = true
         #expect(facts(finished, mark: .stored, doctor: passed).current == .ready)
@@ -172,7 +174,14 @@ import Testing
         #expect(!setup.facts.isComplete)
         await setup.confirmKey(lastGroup: " np ")
         #expect(setup.keyFlow.key == nil)
-        #expect(setup.facts.current == .notifications, "the checks ran by themselves")
+        #expect(setup.facts.current == .backups, "the checks ran by themselves")
+        setup.continueFromNotifications()
+        #expect(setup.facts.current == .backups)
+        setup.continueFromBackups()
+        #expect(setup.facts.current == .notifications)
+        setup.endRun()
+        await setup.refresh()
+        #expect(setup.facts.current == .notifications, "the backup choice persists when the assistant reopens")
         #expect(!fixture.preferences.setupFinished)
         await setup.refreshNotificationPermission()
         #expect(setup.notificationPermission == .notAsked)
@@ -227,7 +236,7 @@ import Testing
         fixture.daemon.change { $0.report = .sample() }
         await setup.confirmKey(lastGroup: "NP")
         #expect(setup.facts.doctor == good)
-        #expect(setup.facts.current == .notifications)
+        #expect(setup.facts.current == .backups)
     }
 
     @Test func aClosedWindowWithTheKeyOffersANewVault() async {
@@ -255,9 +264,11 @@ import Testing
     @Test func aVaultThatIsGoneOpensTheSetupAgain() async {
         let fixture = Fixture(newVault())
         fixture.preferences.setupFinished = true
+        fixture.preferences.completedBackupStep = true
         fixture.preferences.recoveryKeyMark = .stored
         await fixture.core.model.refresh()
         #expect(!fixture.core.model.state.setupFinished)
+        #expect(!fixture.preferences.completedBackupStep)
         #expect(fixture.preferences.recoveryKeyMark == .unknown)
     }
 }

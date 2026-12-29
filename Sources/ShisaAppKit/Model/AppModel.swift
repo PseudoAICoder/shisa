@@ -103,6 +103,7 @@ public final class AppModel {
 
     private func forgetVault() {
         preferences.setupFinished = false
+        preferences.completedBackupStep = false
         if preferences.recoveryKeyMark == .stored { preferences.recoveryKeyMark = .unknown }
     }
 

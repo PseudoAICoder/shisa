@@ -98,6 +98,7 @@ public enum ItemRef: Codable, Equatable, Sendable {
 }
 
 public enum ControlRequest: Equatable, Sendable {
+    case backup(BackupAction)
     case status
     case list
     case protect(path: String, groups: [String], content: Data)
@@ -126,7 +127,7 @@ public enum ControlRequest: Equatable, Sendable {
 
 /// The `op` value of each control request. The role table is made of these (contract spec 3.2).
 public enum ControlOperation: String, Codable, Sendable, CaseIterable {
-    case status, list, protect, update, delete, undelete, purge, unprotect, approve, lease, lock, reload
+    case backup, status, list, protect, update, delete, undelete, purge, unprotect, approve, lease, lock, reload
     case protectFolder = "protect_folder"
     case purgeVersions = "purge_versions"
     case initialize = "init"
@@ -145,6 +146,7 @@ public enum ControlOperation: String, Codable, Sendable, CaseIterable {
 extension ControlRequest {
     public var operation: ControlOperation {
         switch self {
+        case .backup: .backup
         case .status: .status
         case .list: .list
         case .protect: .protect
@@ -350,6 +352,7 @@ public enum ControlErrorCode: String, Codable, Sendable {
 }
 
 public enum ControlResponse: Equatable, Sendable {
+    case backup(BackupReport)
     case status(StatusReport)
     case list([ListItem], folders: [VaultFolder], groups: [GroupInfo])
     case folder(FolderReport)
@@ -382,7 +385,7 @@ extension ControlResponse {
 
 extension ControlRequest: Codable {
     enum CodingKeys: String, CodingKey {
-        case op, id, visible, after, path, paths, group, groups, content, selection, seconds
+        case backup, op, id, visible, after, path, paths, group, groups, content, selection, seconds
         case endOnLock = "end_on_lock"
         case unlockTogether = "unlock_together"
         case command
@@ -395,6 +398,7 @@ extension ControlRequest: Codable {
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         switch try c.decode(ControlOperation.self, forKey: .op) {
+        case .backup: self = .backup(try c.decode(BackupAction.self, forKey: .backup))
         case .status: self = .status
         case .list: self = .list
         case .protect:
@@ -447,6 +451,7 @@ extension ControlRequest: Codable {
         var c = encoder.container(keyedBy: CodingKeys.self)
         try c.encode(operation, forKey: .op)
         switch self {
+        case .backup(let action): try c.encode(action, forKey: .backup)
         case .status, .list, .lock, .reload, .groupList:
             break
         case .protect(let path, let groups, let content):
@@ -505,12 +510,12 @@ extension ControlRequest: Codable {
 
 extension ControlResponse: Codable {
     enum CodingKeys: String, CodingKey {
-        case kind, status, items, folders, folder, group, groups, entry, entries, versions, grants, reason, code, message, check, event
+        case backup, kind, status, items, folders, folder, group, groups, entry, entries, versions, grants, reason, code, message, check, event
         case recoveryKey = "recovery_key"
     }
 
     enum Kind: String, Codable {
-        case status, list, folder, group, groups, entry, unprotected, purged, granted
+        case backup, status, list, folder, group, groups, entry, unprotected, purged, granted
         case purgedVersions = "purged_versions"
         case leaseEnded = "lease_ended"
         case initialized
@@ -521,6 +526,7 @@ extension ControlResponse: Codable {
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         switch try c.decode(Kind.self, forKey: .kind) {
+        case .backup: self = .backup(try c.decode(BackupReport.self, forKey: .backup))
         case .status: self = .status(try c.decode(StatusReport.self, forKey: .status))
         case .list:
             self = .list(try c.decode([ListItem].self, forKey: .items), folders: try c.decode([VaultFolder].self, forKey: .folders),
@@ -548,6 +554,9 @@ extension ControlResponse: Codable {
     public func encode(to encoder: Encoder) throws {
         var c = encoder.container(keyedBy: CodingKeys.self)
         switch self {
+        case .backup(let report):
+            try c.encode(Kind.backup, forKey: .kind)
+            try c.encode(report, forKey: .backup)
         case .status(let report):
             try c.encode(Kind.status, forKey: .kind)
             try c.encode(report, forKey: .status)
@@ -651,6 +660,7 @@ public enum Reason: Codable, Equatable, Sendable {
     case undelete(groups: [String])
     /// Replace a vault that has no entry, its device key and its recovery key with new ones. `ApprovalRequest.files` is empty.
     case replaceEmptyVault
+    case backupSettings(String)
 }
 
 /// The files that a request also unlocks because they are in a marked group of a file in `ApprovalRequest.files`,

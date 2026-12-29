@@ -8,6 +8,7 @@ public enum SetupStep: Int, CaseIterable, Identifiable, Sendable {
     case background = 1
     case fileSystem
     case vault
+    case backups
     case notifications
     case ready
 
@@ -18,6 +19,7 @@ public enum SetupStep: Int, CaseIterable, Identifiable, Sendable {
         case .background: "Allow Shisa in the background"
         case .fileSystem: "Turn on \(BuildIdentity.current.fileSystemDisplayName)"
         case .vault: "Create the vault"
+        case .backups: "Vault backups (optional)"
         case .notifications: "Notifications"
         case .ready: "Ready to protect"
         }
@@ -33,10 +35,12 @@ public struct SetupFacts: Equatable, Sendable {
     public var keyMark: RecoveryKeyMark
     public var holdsKey: Bool
     public var doctor: DoctorReport?
+    public var completedBackupStep: Bool
 
     public init(daemonAgent: AgentState = .notRegistered, appAgent: AgentState = .notRegistered, state: AppState = AppState(),
                 fileSystemProbe: FileSystemProbe.Result? = nil,
-                keyMark: RecoveryKeyMark = .unknown, holdsKey: Bool = false, doctor: DoctorReport? = nil) {
+                keyMark: RecoveryKeyMark = .unknown, holdsKey: Bool = false, doctor: DoctorReport? = nil,
+                completedBackupStep: Bool = false) {
         self.daemonAgent = daemonAgent
         self.appAgent = appAgent
         self.state = state
@@ -44,6 +48,7 @@ public struct SetupFacts: Equatable, Sendable {
         self.keyMark = keyMark
         self.holdsKey = holdsKey
         self.doctor = doctor
+        self.completedBackupStep = completedBackupStep
     }
 
     public func isDone(_ step: SetupStep) -> Bool {
@@ -51,6 +56,7 @@ public struct SetupFacts: Equatable, Sendable {
         case .background: state.report != nil && appAgent == .enabled
         case .fileSystem: !state.fileSystemOff && (state.isMounted || fileSystemProbe == .on)
         case .vault: state.hasVault && keyMark == .stored && !holdsKey && state.isMounted && doctor?.failures == 0
+        case .backups: completedBackupStep || state.setupFinished
         case .notifications: state.setupFinished
         case .ready: false
         }
@@ -189,7 +195,8 @@ public final class SetupModel {
         if !state.isMounted { setupDoctor = nil }
         facts = SetupFacts(
             daemonAgent: platform.daemonAgent, appAgent: platform.appAgent, state: state, fileSystemProbe: probe,
-            keyMark: model.preferences.recoveryKeyMark, holdsKey: keyFlow.holdsKey, doctor: setupDoctor)
+            keyMark: model.preferences.recoveryKeyMark, holdsKey: keyFlow.holdsKey, doctor: setupDoctor,
+            completedBackupStep: model.preferences.completedBackupStep)
     }
 
     /// `shisa doctor`
@@ -245,6 +252,12 @@ public final class SetupModel {
         isAskingForNotifications = true
         notificationPermission = await poster.ask()
         isAskingForNotifications = false
+    }
+
+    func continueFromBackups() {
+        guard facts.current == .backups else { return }
+        model.preferences.completedBackupStep = true
+        readFacts()
     }
 
     public func continueFromNotifications() {

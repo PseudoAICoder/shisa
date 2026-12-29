@@ -11,7 +11,7 @@ struct VaultSettingsView: View {
             if model.hasSettings {
                 Section("File access") {
                     Picker(selection: Binding(get: { model.gateMode }, set: {
-                        model.stopDials()
+                        model.dials.stop()
                         model.gateMode = $0
                     })) {
                         Text("Wait for approval").tag(GateMode.hold)
@@ -86,9 +86,9 @@ struct VaultSettingsView: View {
         }
         .task { await model.loadIfNeeded() }
         .onChange(of: focusedField) { _, field in
-            if field != nil { model.stopDials() }
+            if field != nil { model.dials.stop() }
         }
-        .onDisappear { model.stopDials() }
+        .onDisappear { model.dials.stop() }
     }
 
     private var modeHelp: String {
@@ -102,7 +102,7 @@ struct VaultSettingsView: View {
         let text = Binding(
             get: { model.durations[setting, default: ""] },
             set: {
-                model.stopDials()
+                model.dials.stop()
                 model.durations[setting] = $0
             }
         )
@@ -129,10 +129,9 @@ struct VaultSettingsView: View {
                             .foregroundStyle(.secondary)
                     }
                 }
-                SettingsDial(title: "\(title) in seconds", seconds: setting.seconds(text.wrappedValue) ?? 1,
-                             defaultSeconds: defaultSeconds, savedSeconds: savedSeconds,
-                             maximum: setting.maximum, revision: model.dialRevision,
-                             animateRestore: model.animateDialRestore, begin: model.stopDials) { seconds in
+                SettingsDial(title: title, unit: .seconds, value: setting.seconds(text.wrappedValue) ?? 1,
+                             defaultValue: defaultSeconds, savedValue: savedSeconds,
+                             maximum: setting.maximum, group: model.dials) { seconds in
                     model.durations[setting] = String(seconds)
                 }
                 .frame(width: 120, height: 28)

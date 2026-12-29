@@ -42,6 +42,7 @@ private func downgrade(
     _ vault: TestVault, format: Int, fileGroups: [String: String] = [:], folderGroups: [String: String] = [:]
 ) throws {
     let connection = try SQLiteConnection(url: vault.paths.databaseFile, mode: .readWrite)
+    try removeBackupVersion(from: connection)
     try connection.execute("""
         PRAGMA foreign_keys=OFF;
         DROP TABLE file_groups; DROP TABLE folder_groups; DROP TABLE groups;
@@ -125,6 +126,7 @@ private struct LegacyVault {
 
         let reopened = try legacy.vault.reopen()
 
+        #expect(try VaultDatabase.backupVersion(of: reopened.connection) == 1)
         #expect(try format(legacy.database) == .blob(Data("5".utf8)))
         #expect(try tables(legacy.database).isSuperset(of: ["file_groups", "folder_groups", "groups"]))
         #expect(try !columns(legacy.database, "files").contains("grp"))

@@ -17,6 +17,7 @@ struct CommandResult: Sendable {
     var status: Int32
     var stdout: String
     var stderr: String
+    var pid: pid_t = 0
 }
 
 enum Command {
@@ -50,7 +51,7 @@ enum Command {
         }
         return CommandResult(status: process.terminationStatus,
                              stdout: (try? String(contentsOf: out, encoding: .utf8)) ?? "",
-                             stderr: (try? String(contentsOf: err, encoding: .utf8)) ?? "")
+                             stderr: (try? String(contentsOf: err, encoding: .utf8)) ?? "", pid: process.processIdentifier)
     }
 }
 

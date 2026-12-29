@@ -52,6 +52,7 @@ public enum PromptText {
             return "protect \(newFiles(paths, in: folder))" + (groups.isEmpty ? "" : " and add \(paths.count == 1 ? "it" : "them") to \(groupNames(groups))")
         case .undelete(let groups):
             return "undelete \(firstPath(request.files))" + (groups.isEmpty ? "" : " and put it back in \(groupNames(groups))")
+        case .backupSettings(let action): return action
         case .replaceEmptyVault:
             return "make a new recovery key for the empty vault. The recovery key that you have now stops working"
         }

@@ -92,7 +92,44 @@ final class Platform: AppPlatform {
         panel.resolvesAliases = false
         panel.treatsFilePackagesAsDirectories = true
         panel.directoryURL = URL(filePath: NSHomeDirectory())
-        let answer = if let window = windows?.mainWindow { await panel.beginSheetModal(for: window) } else { await panel.begin() }
+        return await choose(in: panel, attachedTo: windows?.mainWindow)
+    }
+
+    private static var iCloudDriveRoot: URL {
+        FileManager.default.homeDirectoryForCurrentUser.appending(path: "Library/Mobile Documents/com~apple~CloudDocs", directoryHint: .isDirectory)
+    }
+
+    var iCloudDriveFolder: URL? {
+        let root = Self.iCloudDriveRoot
+        let values = try? root.resourceValues(forKeys: [.isDirectoryKey, .isUbiquitousItemKey, .ubiquitousItemIsExcludedFromSyncKey])
+        guard values?.isDirectory == true, values?.ubiquitousItemIsExcludedFromSync != true,
+              FileManager.default.ubiquityIdentityToken != nil || values?.isUbiquitousItem == true else { return nil }
+        return root
+    }
+
+    func isInICloudDrive(_ folder: URL) -> Bool {
+        let resolved = folder.resolvingSymlinksInPath().standardizedFileURL
+        guard let values = try? resolved.resourceValues(forKeys: [.isDirectoryKey, .isUbiquitousItemKey, .ubiquitousItemIsExcludedFromSyncKey]),
+              values.isDirectory == true, values.ubiquitousItemIsExcludedFromSync != true else { return false }
+        if values.isUbiquitousItem == true { return true }
+        guard let root = iCloudDriveFolder else { return false }
+        return resolved.pathComponents.starts(with: root.resolvingSymlinksInPath().standardizedFileURL.pathComponents)
+    }
+
+    func chooseBackupFolder(startingAt folder: URL?) async -> URL? {
+        let panel = NSOpenPanel()
+        panel.message = "Choose or create a folder for your encrypted vault backups."
+        panel.prompt = "Choose Folder"
+        panel.canChooseFiles = false
+        panel.canChooseDirectories = true
+        panel.canCreateDirectories = true
+        panel.allowsMultipleSelection = false
+        panel.directoryURL = folder ?? FileManager.default.homeDirectoryForCurrentUser
+        return await choose(in: panel, attachedTo: NSApp.keyWindow)
+    }
+
+    private func choose(in panel: NSOpenPanel, attachedTo window: NSWindow?) async -> URL? {
+        let answer = if let window { await panel.beginSheetModal(for: window) } else { await panel.begin() }
         return answer == .OK ? panel.url : nil
     }
 

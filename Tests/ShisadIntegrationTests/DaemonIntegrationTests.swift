@@ -22,10 +22,15 @@ extension Integration {
         }
 
         @Test func theDaemonRegistersItsModuleWithoutAVault() throws {
-            let session = Session.shared
+            let vault = try TestVault.empty()
+            let session = vault.session
             #expect(!FileManager.default.fileExists(atPath: session.paths.databaseFile.path(percentEncoded: false)))
             let existing = try #require(ModuleCopies.copy(of: DebugApp.appPath)?.uuid)
             try ModuleCopies.engageHold()
+            defer {
+                do { try ModuleCopies.keepOnly(DebugApp.appPath) }
+                catch { Issue.record("Cannot restore the registered Debug module: \(error)") }
+            }
 
             let result = try Command.run(ModuleRegistration.pluginkit, ["-r", DebugApp.module], timeout: 60)
             try #require(result.status == 0, Comment(rawValue: result.stderr))
@@ -371,7 +376,8 @@ extension Integration {
 
             try vault.writeConfig(quickConfig(window: 8, mode: .retry))
             kill(DebugApp.pid, SIGHUP)
-            #expect(DaemonLog.waitFor("reloaded: gate mode retry", since: vault.started))
+            #expect(DaemonLog.waitFor("reloaded settings and file list", since: vault.started))
+            #expect(try vault.run(["status"]).stdout.contains("gate mode   retry"))
 
             let first = await read(file.path)
             #expect(first.error == EACCES)

@@ -45,7 +45,7 @@ import Testing
         .lease(selection: FileSelection(groups: ["aws"]), seconds: 3600, endOnLock: true, command: ["terraform", "apply", "a\nb"]),
         .lock, .reload,
         .initialize(replaceKeys: false), .initialize(replaceKeys: true),
-        .groupList,
+        .backup(.enable(destination: "/tmp/backups", verification: nil)), .backup(.status), .groupList,
         .groupAdd(group: "aws", paths: ["~/.aws/config", "~/.aws/credentials"]),
         .groupRemove(group: "aws", paths: ["~/.aws/config"]),
         .groupDelete(group: "aws"), .groupSet(group: "aws", unlockTogether: true),
@@ -70,7 +70,7 @@ import Testing
                                        FolderSkip(path: "~/.aws/odd", reason: .failed, detail: "y")])),
         .group(GroupReport(group: GroupInfo(name: "aws", unlockTogether: true, files: 3), changed: ["~/.aws/config"])),
         .groups([GroupInfo(name: "aws", unlockTogether: false, files: 0)]),
-        .entry(entry),
+        .backup(BackupReport()), .entry(entry),
         .unprotected([entry, entry]),
         .purged([deletedEntry]),
         .purgedVersions([version]),
@@ -246,6 +246,7 @@ extension ControlRequest: CustomTestStringConvertible {
 extension ControlResponse: CustomTestStringConvertible {
     public var testDescription: String {
         switch self {
+        case .backup: "backup"
         case .status: "status"
         case .list: "list"
         case .folder: "folder"

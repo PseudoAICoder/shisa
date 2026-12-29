@@ -31,6 +31,7 @@ package final class ControlHandler: ControlRequestHandling {
 
     let paths: VaultPaths
     let trash: TrashLocator
+    package let backups: VaultBackups
     let store: VaultStore
     let volume: VaultVolume
     let grants: GrantTable
@@ -78,6 +79,7 @@ package final class ControlHandler: ControlRequestHandling {
         self.paths = paths
         self.trash = trash ?? TrashLocator(home: paths.home)
         self.store = store
+        backups = VaultBackups(database: store.database, paths: paths)
         self.volume = volume
         self.grants = grants
         self.gate = gate
@@ -130,6 +132,22 @@ package final class ControlHandler: ControlRequestHandling {
 
     package func handle(_ request: ControlRequest, peer: any ControlPeer) {
         switch request {
+        case .backup(let action):
+            peer.send(respond {
+                let prompt: String
+                switch action {
+                case .enable(let path, _, let policy):
+                    prompt = "save encrypted vault backups to \(path) every \(policy.intervalHours) h and keep the last \(policy.retentionCount)"
+                case .configure(let policy):
+                    prompt = "check for a new backup every \(policy.intervalHours) h and keep the last \(policy.retentionCount)"
+                case .disable:
+                    prompt = "turn off automatic backups"
+                case .now, .list, .status:
+                    return .backup(try backups.perform(action))
+                }
+                try requireApproval([], reason: .backupSettings(prompt), seconds: 0, source: "backup", peer: peer)
+                return .backup(try backups.perform(action))
+            })
         case .status:
             let catalog = volume.catalog
             let moduleCheck = moduleCopyCheck?()
@@ -234,6 +252,8 @@ package final class ControlHandler: ControlRequestHandling {
         switch error {
         case is ScreenLocked:
             ControlFailure(.denied, "the screen is locked")
+        case let error as BackupFailure:
+            ControlFailure(.failure, error.rawValue)
         case let failure as ControlFailure:
             failure
         case let error as VaultStoreError:

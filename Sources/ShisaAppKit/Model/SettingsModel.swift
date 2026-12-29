@@ -68,8 +68,7 @@ final class SettingsModel {
 
     var gateMode = Config().gateMode
     var durations: [SettingsDuration: String] = [:]
-    private(set) var animateDialRestore = false
-    private(set) var dialRevision: UInt = 0
+    let dials = SettingsDialGroup()
     private(set) var isBusy = false
     private(set) var issue: Issue?
     private(set) var didApply = false
@@ -118,7 +117,7 @@ final class SettingsModel {
 
     func load() async {
         guard !isBusy else { return }
-        stopDials()
+        dials.stop()
         isBusy = true
         defer { isBusy = false }
         didApply = false
@@ -134,13 +133,6 @@ final class SettingsModel {
         }
     }
 
-    @discardableResult
-    func stopDials() -> UInt {
-        animateDialRestore = false
-        dialRevision &+= 1
-        return dialRevision
-    }
-
     func restoreDefaults() {
         restore(Config(), animated: true)
     }
@@ -152,15 +144,14 @@ final class SettingsModel {
     }
 
     private func restore(_ config: Config, animated: Bool = false) {
-        stopDials()
-        animateDialRestore = animated
+        dials.restore(animated: animated)
         gateMode = config.gateMode
         durations = Dictionary(uniqueKeysWithValues: SettingsDuration.allCases.map { ($0, String(config[keyPath: $0.field])) })
     }
 
     func save() async {
         guard canSave, let saved, let config = editedConfig else { return }
-        stopDials()
+        dials.stop()
         isBusy = true
         defer { isBusy = false }
         didApply = false
@@ -181,7 +172,7 @@ final class SettingsModel {
 
     func retryApply() async {
         guard !isBusy, needsApply, hasSettings, !hasEdits, issue != .changedOnDisk else { return }
-        stopDials()
+        dials.stop()
         isBusy = true
         defer { isBusy = false }
         await apply()

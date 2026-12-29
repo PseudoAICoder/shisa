@@ -36,7 +36,7 @@ public struct ContentChange: Equatable, Sendable {
     public let version: VaultVersion
 }
 
-/// `vault.sqlite` (spec 4.4a). Only the daemon writes it. Every row carries a MAC under the integrity key; a `meta` or
+/// `vault.sqlite` (spec 4.4a). Only the daemon writes it. Vault data rows carry MACs under the integrity key; a `meta` or
 /// `keys` row with a bad MAC stops `open`, and a row of any other table with a bad MAC is treated as absent and passed
 /// to `onIntegrityFailure` once.
 public final class VaultDatabase: Sendable {
@@ -90,6 +90,7 @@ public final class VaultDatabase: Sendable {
                     }
                     try insert(KeyRow(device: recipients.device, added: created), into: connection, key: integrityKey)
                     try insert(KeyRow(recovery: recipients.recovery, added: created), into: connection, key: integrityKey)
+                    try createBackupVersion(in: connection)
                 }
                 try checkpoint(connection)
             }
@@ -138,6 +139,7 @@ public final class VaultDatabase: Sendable {
             throw VaultDatabaseError.malformedRow(table: MetaRow.table, key: "epoch")
         }
         let recipients = try readRecipients(connection, key: integrityKey)
+        try installBackupVersionIfNeeded(in: connection)
         try? checkpoint(connection)
         return VaultDatabase(url: url, connection: connection, key: integrityKey, recipients: recipients, epoch: epoch,
                              onIntegrityFailure: onIntegrityFailure)

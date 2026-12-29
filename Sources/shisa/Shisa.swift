@@ -23,7 +23,7 @@ struct Shisa: ParsableCommand {
             ]),
             CommandGroup(name: "Status and activity", subcommands: [StatusCommand.self, LogCommand.self, EventsCommand.self, DoctorCommand.self]),
             CommandGroup(name: "Maintenance", subcommands: [
-                InitCommand.self, ReloadCommand.self, RecoverCommand.self, UpgradeCommand.self, UninstallCommand.self,
+                InitCommand.self, ReloadCommand.self, BackupCommand.self, RecoverCommand.self, UpgradeCommand.self, UninstallCommand.self,
             ]),
             CommandGroup(name: "Tools", subcommands: [SkillCommand.self, ReferenceCommand.self, MascotCommand.self]),
         ]
