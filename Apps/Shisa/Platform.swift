@@ -101,12 +101,19 @@ final class Platform: AppPlatform {
 
     var iCloudDriveFolder: URL? {
         let root = Self.iCloudDriveRoot
-        return (try? root.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true ? root : nil
+        let values = try? root.resourceValues(forKeys: [.isDirectoryKey, .isUbiquitousItemKey, .ubiquitousItemIsExcludedFromSyncKey])
+        guard values?.isDirectory == true, values?.ubiquitousItemIsExcludedFromSync != true,
+              FileManager.default.ubiquityIdentityToken != nil || values?.isUbiquitousItem == true else { return nil }
+        return root
     }
 
     func isInICloudDrive(_ folder: URL) -> Bool {
-        folder.resolvingSymlinksInPath().standardizedFileURL.pathComponents
-            .starts(with: Self.iCloudDriveRoot.resolvingSymlinksInPath().standardizedFileURL.pathComponents)
+        let resolved = folder.resolvingSymlinksInPath().standardizedFileURL
+        guard let values = try? resolved.resourceValues(forKeys: [.isDirectoryKey, .isUbiquitousItemKey, .ubiquitousItemIsExcludedFromSyncKey]),
+              values.isDirectory == true, values.ubiquitousItemIsExcludedFromSync != true else { return false }
+        if values.isUbiquitousItem == true { return true }
+        guard let root = iCloudDriveFolder else { return false }
+        return resolved.pathComponents.starts(with: root.resolvingSymlinksInPath().standardizedFileURL.pathComponents)
     }
 
     func chooseBackupFolder(startingAt folder: URL?) async -> URL? {
@@ -117,19 +124,13 @@ final class Platform: AppPlatform {
         panel.canChooseDirectories = true
         panel.canCreateDirectories = true
         panel.allowsMultipleSelection = false
-        let start = folder ?? FileManager.default.homeDirectoryForCurrentUser
-        let suggested = start.appending(path: "Shisa Backups", directoryHint: .isDirectory)
-        panel.directoryURL = (try? suggested.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true ? suggested : start
+        panel.directoryURL = folder ?? FileManager.default.homeDirectoryForCurrentUser
         return await choose(in: panel, attachedTo: NSApp.keyWindow)
     }
 
     private func choose(in panel: NSOpenPanel, attachedTo window: NSWindow?) async -> URL? {
         let answer = if let window { await panel.beginSheetModal(for: window) } else { await panel.begin() }
         return answer == .OK ? panel.url : nil
-    }
-
-    func openICloudSettings() {
-        openLink("x-apple.systempreferences:com.apple.systempreferences.AppleIDSettings?iCloud")
     }
 
     func openSetup() { windows?.showSetup() }

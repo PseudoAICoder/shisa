@@ -127,7 +127,6 @@ final class FakePlatform: AppPlatform {
         iCloudDriveFolder.map { folder.pathComponents.starts(with: $0.pathComponents) } ?? false
     }
     func chooseBackupFolder(startingAt folder: URL?) async -> URL? { chosenFile }
-    func openICloudSettings() {}
     func reveal(_ url: URL) { revealed.append(url) }
     func openWindow(_ part: WindowPart) {}
     func openGuide() {}

@@ -84,3 +84,32 @@ final class BackupSettingsModel {
         }
     }
 }
+
+@MainActor
+struct BackupCloudSuggestion {
+    let parent: URL
+    let displayPath: String
+    var folder: URL { parent.appending(path: "Shisa Backups", directoryHint: .isDirectory) }
+
+    init?(platform: any AppPlatform, documents: URL = .documentsDirectory) {
+        if platform.isInICloudDrive(documents) {
+            parent = documents
+            displayPath = "Documents/Shisa Backups"
+        } else if let root = platform.iCloudDriveFolder {
+            parent = root
+            displayPath = "iCloud Drive/Shisa Backups"
+        } else {
+            return nil
+        }
+    }
+
+    func prepare(using platform: any AppPlatform) throws {
+        guard platform.isInICloudDrive(parent) else { throw CocoaError(.fileNoSuchFile) }
+        if FileManager.default.fileExists(atPath: folder.path) {
+            let values = try folder.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
+            guard values.isDirectory == true, values.isSymbolicLink != true else { throw CocoaError(.fileWriteFileExists) }
+        } else {
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+        }
+    }
+}

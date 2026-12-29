@@ -5,21 +5,55 @@ struct BackupSettingsView: View {
     let model: BackupSettingsModel
     let platform: any AppPlatform
 
+    @State private var showsDialog = false
     @State private var isEditing = false
     @State private var confirmsTurnOff = false
 
     var body: some View {
-        Section("Vault backups") {
-            if let status = model.status, let folder = status.folder, !isEditing {
-                statusRows(status, folder: folder)
-            } else if model.status != nil {
-                BackupSetupView(model: model, platform: platform, folder: model.status?.folder,
-                                cancelTitle: isEditing ? "Cancel" : nil, cancel: closeEditor, saved: closeEditor)
+        Section {
+            if let status = model.status {
+                let enabled = status.folder != nil
+                LabeledContent {
+                    Button(enabled ? "Manage backup…" : "Turn on backup") {
+                        model.clearActionFailure()
+                        showsDialog = true
+                    }
+                } label: {
+                    Text(enabled ? "Backup is enabled." : "Backup is not enabled.")
+                    if model.statusFailure != nil || status.report.failure != nil {
+                        Text("Check backup status.").foregroundStyle(.orange)
+                    }
+                }
             } else if model.statusFailure == nil {
                 BackupProgress(text: "Loading backup settings…")
+            } else {
+                BackupFeedback(model: model)
             }
-            BackupFeedback(model: model)
-            BackupRecoveryInstructions()
+        }
+        .sheet(isPresented: $showsDialog, onDismiss: { isEditing = false; model.clearActionFailure() }) {
+            VStack(alignment: .leading, spacing: 14) {
+                if let status = model.status, let folder = status.folder, !isEditing {
+                    Text("Manage backup").font(.title2.bold())
+                    statusRows(status, folder: folder)
+                    BackupFeedback(model: model)
+                    Divider()
+                    BackupRecoveryInstructions()
+                    HStack {
+                        Spacer()
+                        Button("Done") { showsDialog = false }
+                            .keyboardShortcut(.defaultAction)
+                            .disabled(model.isWorking)
+                    }
+                } else {
+                    Text(isEditing ? "Change backup folder" : "Set up backup").font(.title2.bold())
+                    BackupSetupView(model: model, platform: platform, folder: model.status?.folder,
+                                    cancelTitle: "Cancel", cancel: closeEditor, saved: closeEditor)
+                    BackupFeedback(model: model)
+                }
+            }
+            .padding(24)
+            .frame(width: 510)
+            .interactiveDismissDisabled(model.isWorking)
         }
         .task {
             repeat {
@@ -72,7 +106,12 @@ struct BackupSettingsView: View {
             Spacer()
             Button("Turn Off Backups…") { confirmsTurnOff = true }
                 .confirmationDialog("Turn off vault backups?", isPresented: $confirmsTurnOff, titleVisibility: .visible) {
-                    Button("Turn Off Backups", role: .destructive) { Task { await model.disable() } }
+                    Button("Turn Off Backups", role: .destructive) {
+                        Task {
+                            await model.disable()
+                            if model.status?.folder == nil { showsDialog = false }
+                        }
+                    }
                     Button("Cancel", role: .cancel) {}
                 } message: {
                     Text("Shisa keeps existing backup files.")
@@ -83,7 +122,7 @@ struct BackupSettingsView: View {
 
     private func closeEditor() {
         model.clearActionFailure()
-        isEditing = false
+        if isEditing { isEditing = false } else { showsDialog = false }
     }
 }
 
@@ -116,17 +155,20 @@ private struct BackupSetupView: View {
     let platform: any AppPlatform
     let offersKeyCheck: Bool
     let isEditing: Bool
-    let cancelTitle: String?
+    let cancelTitle: String
     let cancel: () -> Void
     let saved: () -> Void
 
     @State private var folder: URL?
-    @State private var iCloudDrive: URL?
+    @State private var cloudSuggestion: BackupCloudSuggestion?
+    private enum Destination { case suggested, browseCloud, local }
+    @State private var destination: Destination = .local
+    @State private var folderError: String?
     @State private var recoveryKey = ""
     @State private var verifiesRecoveryKey = false
     @State private var isChoosingFolder = false
 
-    init(model: BackupSettingsModel, platform: any AppPlatform, folder: URL?, offersKeyCheck: Bool = true, cancelTitle: String?,
+    init(model: BackupSettingsModel, platform: any AppPlatform, folder: URL?, offersKeyCheck: Bool = true, cancelTitle: String,
          cancel: @escaping () -> Void, saved: @escaping () -> Void) {
         self.model = model
         self.platform = platform
@@ -142,24 +184,29 @@ private struct BackupSetupView: View {
         Group {
             Text("Shisa encrypts the entire backup. Keep your vault recovery key in a separate place. You need it to restore your files.")
                 .fixedSize(horizontal: false, vertical: true)
-            LabeledContent("Destination") {
-                if let folder { BackupPathText(folder: folder) }
-                else { Text("Choose a folder").foregroundStyle(.secondary) }
-            }
             HStack {
-                if let iCloudDrive {
-                    Button("Choose iCloud Drive Folder…") { choose(startingAt: iCloudDrive) }
-                } else {
-                    Button("Open iCloud Settings", action: platform.openICloudSettings)
+                Text("Destination")
+                Spacer()
+                Menu("Choose a folder") {
+                    Button("Use suggested iCloud Drive folder") { select(.suggested) }
+                    Button("Choose another folder in iCloud Drive…") { select(.browseCloud) }
+                    Divider()
+                    Button("Choose a folder…") { select(.local) }
                 }
-                Button("Choose Another Folder…") { choose(startingAt: folder) }
+                .fixedSize()
             }
-            Text(iCloudDrive == nil
-                 ? "To use iCloud Drive, turn on Sync this Mac in iCloud settings. You can also choose a folder on an external drive."
-                 : "In iCloud Drive, select or create a folder such as Shisa Backups. macOS uploads the backup files.")
-                .font(.callout)
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
+            if let cloudSuggestion {
+                Text("Suggested folder: \(cloudSuggestion.displayPath)")
+            } else if let folder {
+                BackupPathText(folder: folder)
+            } else if destination != .local {
+                Text("Shisa can’t confirm that iCloud Drive is available. In System Settings, sign in to your Apple Account, open iCloud, select Drive, and turn on Sync this Mac.")
+                    .fixedSize(horizontal: false, vertical: true)
+                Button("Check again") { select(destination) }
+            }
+            if let folderError {
+                Text(folderError).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true)
+            }
             if offersKeyCheck {
                 Toggle("Check that my recovery key matches this vault", isOn: $verifiesRecoveryKey)
                     .onChange(of: verifiesRecoveryKey) { _, verifies in
@@ -174,31 +221,56 @@ private struct BackupSetupView: View {
             }
             HStack {
                 Spacer()
-                if let cancelTitle {
-                    Button(cancelTitle) {
-                        model.clearActionFailure()
-                        cancel()
-                    }
+                Button(cancelTitle) {
+                    model.clearActionFailure()
+                    cancel()
                 }
+                .keyboardShortcut(offersKeyCheck ? .cancelAction : nil)
                 Button(isEditing ? "Save and Back Up Now" : "Turn On and Back Up Now", action: save)
                     .buttonStyle(.borderedProminent)
-                    .disabled(folder == nil || (verifiesRecoveryKey && recoveryKey.isEmpty))
+                    .disabled(folder == nil || folderError != nil || (verifiesRecoveryKey && recoveryKey.isEmpty))
             }
         }
         .disabled(model.isWorking || isChoosingFolder)
-        .onAppear { iCloudDrive = platform.iCloudDriveFolder }
         .onDisappear { recoveryKey = "" }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
-            iCloudDrive = platform.iCloudDriveFolder
+            if destination != .local && folder == nil && !isChoosingFolder { select(destination) }
         }
     }
 
-    private func choose(startingAt start: URL?) {
+    private func select(_ choice: Destination) {
+        model.clearActionFailure()
+        folderError = nil
+        let start: URL?
+        switch choice {
+        case .suggested:
+            destination = choice
+            cloudSuggestion = BackupCloudSuggestion(platform: platform)
+            folder = cloudSuggestion?.folder
+            return
+        case .browseCloud:
+            guard let root = platform.iCloudDriveFolder else {
+                destination = choice
+                cloudSuggestion = nil
+                folder = nil
+                return
+            }
+            start = root
+        case .local:
+            start = destination == .local ? folder : nil
+        }
         isChoosingFolder = true
         Task {
             defer { isChoosingFolder = false }
             if let selected = await platform.chooseBackupFolder(startingAt: start) {
                 model.clearActionFailure()
+                if choice == .browseCloud && !platform.isInICloudDrive(selected) {
+                    folderError = "Shisa can’t confirm that this folder syncs with iCloud Drive. Choose another folder or use the regular folder picker."
+                    return
+                }
+                destination = choice
+                folderError = nil
+                cloudSuggestion = nil
                 folder = selected
             }
         }
@@ -206,6 +278,18 @@ private struct BackupSetupView: View {
 
     private func save() {
         guard let folder, !model.isWorking else { return }
+        if destination != .local {
+            do {
+                try cloudSuggestion?.prepare(using: platform)
+                guard platform.isInICloudDrive(folder) else {
+                    folderError = "Shisa can’t confirm iCloud Drive sync for this folder. Choose the folder again."
+                    return
+                }
+            } catch {
+                folderError = error.localizedDescription
+                return
+            }
+        }
         let secret = verifiesRecoveryKey ? recoveryKey : nil
         recoveryKey = ""
         Task {

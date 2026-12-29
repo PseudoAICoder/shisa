@@ -15,7 +15,6 @@ public protocol AppPlatform: SetupPlatform {
     var iCloudDriveFolder: URL? { get }
     func isInICloudDrive(_ folder: URL) -> Bool
     func chooseBackupFolder(startingAt folder: URL?) async -> URL?
-    func openICloudSettings()
     func reveal(_ url: URL)
     func openWindow(_ part: WindowPart)
     func openSetup()

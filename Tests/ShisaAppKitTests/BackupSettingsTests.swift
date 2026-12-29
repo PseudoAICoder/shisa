@@ -4,6 +4,38 @@ import Testing
 @testable import ShisaAppKit
 
 @Suite @MainActor struct BackupSettingsTests {
+    @Test func cloudSetupRequiresAnAvailableFolderAndPrefersSyncedDocuments() throws {
+        let platform = FakePlatform()
+        let root = URL.temporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
+        let documents = root.appending(path: "Documents", directoryHint: .isDirectory)
+        #expect(BackupCloudSuggestion(platform: platform, documents: documents) == nil)
+        platform.iCloudDriveFolder = root
+        let suggestion = try #require(BackupCloudSuggestion(platform: platform, documents: documents))
+        #expect(suggestion.parent == documents)
+        #expect(suggestion.displayPath == "Documents/Shisa Backups")
+        let fallback = try #require(BackupCloudSuggestion(platform: platform, documents: .temporaryDirectory))
+        #expect(fallback.parent == root)
+        #expect(fallback.displayPath == "iCloud Drive/Shisa Backups")
+    }
+
+    @Test func cloudSetupCreatesTheFolderOnlyOnConfirmationAndChecksAgain() throws {
+        let platform = FakePlatform()
+        let root = URL.temporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: root) }
+        platform.iCloudDriveFolder = root
+        let suggestion = try #require(BackupCloudSuggestion(platform: platform, documents: .temporaryDirectory))
+        platform.iCloudDriveFolder = nil
+        #expect(throws: CocoaError.self) { try suggestion.prepare(using: platform) }
+        #expect(!FileManager.default.fileExists(atPath: suggestion.folder.path))
+        platform.iCloudDriveFolder = root
+        try suggestion.prepare(using: platform)
+        let file = suggestion.folder.appending(path: "existing")
+        try Data("saved".utf8).write(to: file)
+        try suggestion.prepare(using: platform)
+        #expect(try Data(contentsOf: file) == Data("saved".utf8))
+    }
+
     @Test func aFailedFirstSaveKeepsSetupAvailableForRetry() async {
         let destination = "/Volumes/Backup Disk/Shisa Backups"
         let folder = URL(filePath: destination, directoryHint: .isDirectory)
