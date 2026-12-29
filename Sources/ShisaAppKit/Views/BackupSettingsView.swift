@@ -10,7 +10,7 @@ struct BackupSettingsView: View {
     @State private var confirmsTurnOff = false
 
     var body: some View {
-        Section {
+        Section("Backup") {
             if let status = model.status {
                 let enabled = status.folder != nil
                 LabeledContent {
