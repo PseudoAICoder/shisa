@@ -184,39 +184,48 @@ private struct BackupSetupView: View {
         Group {
             Text("Shisa encrypts the entire backup. Keep your vault recovery key in a separate place. You need it to restore your files.")
                 .fixedSize(horizontal: false, vertical: true)
-            HStack {
-                Text("Destination")
-                Spacer()
-                Menu("Choose a folder") {
-                    Button("Use suggested iCloud Drive folder") { select(.suggested) }
-                    Button("Choose another folder in iCloud Drive…") { select(.browseCloud) }
-                    Divider()
-                    Button("Choose a folder…") { select(.local) }
+            setupPanel {
+                HStack {
+                    if let folder {
+                        let path = cloudSuggestion?.displayPath ?? (folder.path as NSString).abbreviatingWithTildeInPath
+                        Text(path)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                            .help(path)
+                            .textSelection(.enabled)
+                    } else {
+                        Text("Destination")
+                    }
+                    Spacer()
+                    Menu(folder == nil ? "Choose a folder" : "Change folder") {
+                        Button("Use suggested iCloud Drive folder") { select(.suggested) }
+                        Button("Choose another folder in iCloud Drive…") { select(.browseCloud) }
+                        Divider()
+                        Button("Choose a folder…") { select(.local) }
+                    }
+                    .fixedSize()
                 }
-                .fixedSize()
-            }
-            if let cloudSuggestion {
-                Text("Suggested folder: \(cloudSuggestion.displayPath)")
-            } else if let folder {
-                BackupPathText(folder: folder)
-            } else if destination != .local {
-                Text("Shisa can’t confirm that iCloud Drive is available. In System Settings, sign in to your Apple Account, open iCloud, select Drive, and turn on Sync this Mac.")
-                    .fixedSize(horizontal: false, vertical: true)
-                Button("Check again") { select(destination) }
-            }
-            if let folderError {
-                Text(folderError).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true)
+                if folder == nil && destination != .local {
+                    Text("Shisa can’t confirm that iCloud Drive is available. In System Settings, sign in to your Apple Account, open iCloud, select Drive, and turn on Sync this Mac.")
+                        .fixedSize(horizontal: false, vertical: true)
+                    Button("Check again") { select(destination) }
+                }
+                if let folderError {
+                    Text(folderError).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true)
+                }
             }
             if offersKeyCheck {
-                Toggle("Check that my recovery key matches this vault", isOn: $verifiesRecoveryKey)
-                    .onChange(of: verifiesRecoveryKey) { _, verifies in
-                        if !verifies { recoveryKey = "" }
+                setupPanel {
+                    Toggle("Check that my recovery key matches this vault", isOn: $verifiesRecoveryKey)
+                        .onChange(of: verifiesRecoveryKey) { _, verifies in
+                            if !verifies { recoveryKey = "" }
+                        }
+                    if verifiesRecoveryKey {
+                        SecureField("Recovery key", text: $recoveryKey)
+                            .textFieldStyle(.roundedBorder)
+                            .autocorrectionDisabled()
+                            .writingToolsBehavior(.disabled)
                     }
-                if verifiesRecoveryKey {
-                    SecureField("Recovery key", text: $recoveryKey)
-                        .textFieldStyle(.roundedBorder)
-                        .autocorrectionDisabled()
-                        .writingToolsBehavior(.disabled)
                 }
             }
             HStack {
@@ -236,6 +245,13 @@ private struct BackupSetupView: View {
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             if destination != .local && folder == nil && !isChoosingFolder { select(destination) }
         }
+    }
+
+    private func setupPanel(@ViewBuilder content: () -> some View) -> some View {
+        VStack(alignment: .leading, spacing: 10, content: content)
+            .frame(maxWidth: .infinity, minHeight: 24, alignment: .leading)
+            .padding(12)
+            .background(.quaternary.opacity(0.5), in: .rect(cornerRadius: 8))
     }
 
     private func select(_ choice: Destination) {
