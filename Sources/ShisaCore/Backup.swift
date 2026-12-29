@@ -1,8 +1,26 @@
 import CryptoKit
 import Foundation
 
+public struct BackupPolicy: Codable, Equatable, Sendable {
+    public static let intervalHoursRange = 1...48
+    public static let retentionCountRange = 1...30
+
+    public let intervalHours: Int
+    public let retentionCount: Int
+
+    public init(intervalHours: Int = 24, retentionCount: Int = 14) {
+        self.intervalHours = intervalHours
+        self.retentionCount = retentionCount
+    }
+
+    public var isValid: Bool {
+        Self.intervalHoursRange.contains(intervalHours) && Self.retentionCountRange.contains(retentionCount)
+    }
+}
+
 public enum BackupAction: Codable, Equatable, Sendable {
-    case enable(destination: String, verification: RecoveryPublicKeys?)
+    case enable(destination: String, verification: RecoveryPublicKeys?, policy: BackupPolicy = .init())
+    case configure(policy: BackupPolicy)
     case disable, now, status, list
 }
 
@@ -11,12 +29,17 @@ public struct BackupReport: Codable, Equatable, Sendable {
     public let encrypted: Bool
     public let files: [String]
     public let failure: String?
+    public let policy: BackupPolicy
+    public let skipped: Bool
 
-    public init(destination: String? = nil, encrypted: Bool = false, files: [String] = [], failure: String? = nil) {
+    public init(destination: String? = nil, encrypted: Bool = false, files: [String] = [], failure: String? = nil,
+                policy: BackupPolicy = .init(), skipped: Bool = false) {
         self.destination = destination
         self.encrypted = encrypted
         self.files = files
         self.failure = failure
+        self.policy = policy
+        self.skipped = skipped
     }
 }
 

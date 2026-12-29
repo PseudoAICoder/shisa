@@ -18,22 +18,25 @@ struct BackupCommand: DocumentedCommand {
         commandName: "backup",
         abstract: "Manage automatic vault backups and restore files from a backup.",
         discussion: doc.discussion,
-        subcommands: [BackupEnableCommand.self, BackupStatusCommand.self, BackupNowCommand.self, BackupListCommand.self,
-                      BackupDisableCommand.self, BackupRestoreCommand.self]
+        subcommands: [BackupEnableCommand.self, BackupConfigureCommand.self, BackupStatusCommand.self, BackupNowCommand.self,
+                      BackupListCommand.self, BackupDisableCommand.self, BackupRestoreCommand.self]
     )
 }
 
 struct BackupEnableCommand: VaultCommand {
     static let doc = CommandDoc(
         details: [
-            "Backups encrypt file contents and vault metadata. The backup filename, size, and date are visible.",
+            "Backups encrypt file contents and vault metadata. The file name contains the date and a vault identifier. The file size is visible.",
             "Keep your vault recovery key. Use --verify-key to check that your saved recovery key matches this vault.",
+            "Give an existing folder as the destination. Shisa creates backup files inside this folder.",
+            "The default policy checks every 24 hours and keeps the newest 14 backups. Unchanged vault versions are skipped.",
         ],
         changes: "sets the backup destination, turns on automatic backups, and saves a backup now.",
         person: PersonStep(action: "Approve with Touch ID. With --verify-key, enter the vault recovery key yourself.", enforcedBy: "Touch ID and an optional hidden terminal prompt"),
         examples: [
             Example(command: "shisa backup enable --destination ~/Backups", result: "Back up to an existing folder."),
             Example(command: "shisa backup enable --destination ~/Backups --verify-key", result: "Check your recovery key and turn on automatic backups."),
+            Example(command: "shisa backup enable --destination ~/Backups --interval-hours 12 --keep 30", result: "Check every 12 hours and keep the newest 30 backups."),
         ],
         exits: Standard.daemonExits + [.denied, .needsTerminal])
 
@@ -45,11 +48,49 @@ struct BackupEnableCommand: VaultCommand {
 
     @Option(help: ArgumentHelp("An existing folder for backups.", valueName: "path")) var destination: String
     @Flag(help: "Check your saved recovery key at a hidden terminal prompt.") var verifyKey = false
+    @Option(help: "Hours between automatic backup checks, from 1 to 48.") var intervalHours = 24
+    @Option(help: "Number of newest backups to keep, from 1 to 30.") var keep = 14
+
+    var policy: BackupPolicy { BackupPolicy(intervalHours: intervalHours, retentionCount: keep) }
+
+    func validate() throws {
+        try BackupText.validate(policy)
+    }
 
     func run(using client: VaultClient) throws {
         let verification = try verifyKey ? SecretPrompt.recoveryKey().publicKeys : nil
         let destinationPath = client.url(destination).path(percentEncoded: false)
-        try BackupText.printSaved(client.backup(.enable(destination: destinationPath, verification: verification)))
+        try BackupText.printSaved(client.backup(.enable(destination: destinationPath, verification: verification, policy: policy)))
+    }
+}
+
+struct BackupConfigureCommand: VaultCommand {
+    static let doc = CommandDoc(
+        details: ["Unchanged vault versions are skipped, including with `shisa backup now`."],
+        changes: "sets the interval and copy limit. A lower limit removes older managed backups in this folder.",
+        person: PersonStep(action: "Approve with Touch ID.", enforcedBy: "Touch ID"),
+        examples: [Example(command: "shisa backup configure --interval-hours 12 --keep 30", result: "Check every 12 hours and keep the newest 30 backups.")],
+        exits: Standard.daemonExits + [.denied])
+
+    static let configuration = CommandConfiguration(
+        commandName: "configure",
+        abstract: "Change the automatic backup policy.",
+        discussion: doc.discussion
+    )
+
+    @Option(help: "Hours between automatic backup checks, from 1 to 48.") var intervalHours: Int
+    @Option(help: "Number of newest backups to keep, from 1 to 30.") var keep: Int
+
+    var policy: BackupPolicy { BackupPolicy(intervalHours: intervalHours, retentionCount: keep) }
+
+    func validate() throws {
+        try BackupText.validate(policy)
+    }
+
+    func run(using client: VaultClient) throws {
+        let report = try client.backup(.configure(policy: policy))
+        if let failure = report.failure { throw ClientError.failure(failure) }
+        BackupText.printPolicy(report.policy)
     }
 }
 
@@ -61,7 +102,7 @@ struct BackupStatusCommand: VaultCommand {
 
     static let configuration = CommandConfiguration(
         commandName: "status",
-        abstract: "Show the backup destination, protection, and newest backup.",
+        abstract: "Show the backup destination, policy, protection, and newest backup.",
         discussion: doc.discussion
     )
 
@@ -71,6 +112,7 @@ struct BackupStatusCommand: VaultCommand {
             Console.out("Automatic backups are off.")
             return
         }
+        BackupText.printPolicy(report.policy)
         Console.out("Destination: \(destination)")
         Console.out("Protection: File contents and vault metadata")
         if let newest = report.files.first {
@@ -85,7 +127,8 @@ struct BackupStatusCommand: VaultCommand {
 
 struct BackupNowCommand: VaultCommand {
     static let doc = CommandDoc(
-        changes: "saves a backup to the configured folder.",
+        details: ["If the latest copy matches the vault version, no new backup is saved."],
+        changes: "saves a changed vault version to the configured folder.",
         examples: [Example(command: "shisa backup now", result: "Save a new backup now.")],
         exits: Standard.daemonExits)
 
@@ -149,6 +192,15 @@ struct BackupDisableCommand: VaultCommand {
 private enum BackupText {
     static let uploadReminder = "For iCloud Drive, check upload in Finder."
 
+    static func validate(_ policy: BackupPolicy) throws {
+        guard policy.isValid else { throw ValidationError("--interval-hours must be from 1 to 48; --keep must be from 1 to 30") }
+    }
+
+    static func printPolicy(_ policy: BackupPolicy) {
+        Console.out("Backup interval: \(policy.intervalHours) hours")
+        Console.out("Backups to keep: \(policy.retentionCount)")
+    }
+
     static func describe(_ path: String) -> String {
         let url = URL(filePath: path)
         let date = (try? url.resourceValues(forKeys: [.creationDateKey]))?.creationDate
@@ -157,6 +209,10 @@ private enum BackupText {
 
     static func printSaved(_ report: BackupReport) throws {
         if let failure = report.failure { throw ClientError.failure(failure) }
+        if report.skipped {
+            Console.out("No new backup saved. The vault version has not changed.")
+            return
+        }
         guard let path = report.files.first else { throw ClientError.failure("no new backup found") }
         Console.out("Saved backup to \(path)")
         Console.out(BackupUpload.check(URL(filePath: path))?.rawValue ?? uploadReminder)

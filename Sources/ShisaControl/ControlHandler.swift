@@ -136,8 +136,10 @@ package final class ControlHandler: ControlRequestHandling {
             peer.send(respond {
                 let prompt: String
                 switch action {
-                case .enable(let path, _):
-                    prompt = "save encrypted vault backups to \(path)"
+                case .enable(let path, _, let policy):
+                    prompt = "save encrypted vault backups to \(path) every \(policy.intervalHours) h and keep the last \(policy.retentionCount)"
+                case .configure(let policy):
+                    prompt = "check for a new backup every \(policy.intervalHours) h and keep the last \(policy.retentionCount)"
                 case .disable:
                     prompt = "turn off automatic backups"
                 case .now, .list, .status:

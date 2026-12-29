@@ -25,7 +25,7 @@ import Testing
         resumed.tick(now: now.addingTimeInterval(601))
         resumed.tick(now: now.addingTimeInterval(900))
         #expect(try resumed.perform(.list).files.count == 1)
-        resumed.tick(now: now.addingTimeInterval(901))
+        resumed.tick(now: now.addingTimeInterval(86401))
         let files = try resumed.perform(.list).files
         #expect(files.count == 2)
         let latest = URL(filePath: try #require(files.first))
@@ -84,11 +84,11 @@ import Testing
         let now = Date()
         backups.tick(now: now)
         try FileManager.default.moveItem(at: folder, to: moved)
-        backups.tick(now: now.addingTimeInterval(300))
+        backups.tick(now: now.addingTimeInterval(86401))
         #expect(try backups.perform(.status).failure != nil)
         #expect(!FileManager.default.fileExists(atPath: folder.path))
         try FileManager.default.moveItem(at: moved, to: folder)
-        backups.tick(now: now.addingTimeInterval(315))
+        backups.tick(now: now.addingTimeInterval(86416))
         let history = try backups.perform(.list)
         #expect(history.failure == nil)
         #expect(history.files.count == 2)
@@ -108,12 +108,114 @@ import Testing
         #expect(try FileManager.default.contentsOfDirectory(atPath: folder.path).count == 1)
     }
 
-    @Test func continuousChangesHaveDeadline() {
-        var schedule = BackupSchedule()
-        let now = Date()
-        for minute in 0...60 {
-            let due = schedule.due(Data([UInt8(minute)]), saved: Data(), now: now.addingTimeInterval(Double(minute * 60)))
-            #expect(due == (minute == 60))
+    @Test func defaultPolicyAndPersistedScheduleSkipIdenticalVersions() throws {
+        let vault = try VaultFixture()
+        let folder = vault.home.url.appending(path: "Backups")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+        let backups = VaultBackups(database: vault.database, paths: vault.paths)
+        let initial = try backups.perform(.enable(destination: folder.path, verification: nil))
+        #expect(initial.policy.intervalHours == 24)
+        #expect(initial.policy.retentionCount == 14)
+        #expect(try backups.perform(.now).skipped)
+        let next = Date().addingTimeInterval(86401)
+        backups.tick(now: next)
+        let resumed = VaultBackups(database: vault.database, paths: vault.paths)
+        _ = try vault.store().protect(vault.target)
+        resumed.tick(now: next.addingTimeInterval(86399))
+        #expect(try resumed.perform(.list).files == initial.files)
+        resumed.tick(now: next.addingTimeInterval(86400))
+        #expect(try resumed.perform(.list).files.count == 2)
+        _ = try resumed.perform(.disable)
+        #expect(try resumed.perform(.enable(destination: folder.path, verification: nil)).skipped)
+    }
+
+    @Test func policyBoundsAndOneHourChecks() throws {
+        let vault = try VaultFixture()
+        let folder = vault.home.url.appending(path: "Backups")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+        let backups = VaultBackups(database: vault.database, paths: vault.paths)
+        for (hours, keep) in [(0, 1), (49, 30), (24, 0), (1, 31)] {
+            let policy = BackupPolicy(intervalHours: hours, retentionCount: keep)
+            #expect(throws: BackupFailure.policy) {
+                try backups.perform(.enable(destination: folder.path, verification: nil, policy: policy))
+            }
+            #expect(throws: BackupFailure.policy) { try backups.perform(.configure(policy: policy)) }
         }
+        _ = try backups.perform(.enable(destination: folder.path, verification: nil, policy: .init(intervalHours: 48, retentionCount: 30)))
+        _ = try backups.perform(.configure(policy: .init(intervalHours: 1, retentionCount: 2)))
+        let now = Date()
+        _ = try vault.store().protect(vault.target)
+        let resumed = VaultBackups(database: vault.database, paths: vault.paths)
+        resumed.tick(now: now.addingTimeInterval(3500))
+        #expect(try resumed.perform(.list).files.count == 1)
+        resumed.tick(now: now.addingTimeInterval(3600))
+        #expect(try resumed.perform(.list).files.count == 2)
+        #expect(try resumed.perform(.status).policy == BackupPolicy(intervalHours: 1, retentionCount: 2))
+    }
+
+    @Test func rotationOnlyRemovesOwnedCopiesAndReplacesMissingBackups() throws {
+        let vault = try VaultFixture()
+        let other = try VaultFixture()
+        let folder = vault.home.url.appending(path: "Backups")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+        let backups = VaultBackups(database: vault.database, paths: vault.paths)
+        let second = VaultBackups(database: other.database, paths: other.paths)
+        let unrelated = try second.perform(.enable(destination: folder.path, verification: nil))
+        let first = try backups.perform(.enable(destination: folder.path, verification: nil, policy: .init(retentionCount: 2)))
+        let path = try #require(first.files.first)
+        #expect(path.contains(vault.database.recipients.recovery.backupIdentifier))
+        #expect(try backups.perform(.list).files == [path])
+        _ = try vault.store().protect(vault.target)
+        let next = try backups.perform(.now)
+        #expect(try backups.perform(.list).files.count == 2)
+        _ = try vault.database.setUnlockTogether(true, group: "example")
+        let latest = try backups.perform(.now)
+        #expect(try backups.perform(.list).files == latest.files + next.files)
+        #expect(!FileManager.default.fileExists(atPath: path))
+        _ = try backups.perform(.configure(policy: .init(retentionCount: 1)))
+        #expect(try backups.perform(.list).files == latest.files)
+        #expect(try second.perform(.list).files == unrelated.files)
+        try FileManager.default.removeItem(atPath: #require(latest.files.first))
+        let replacement = try backups.perform(.now)
+        #expect(!replacement.skipped)
+        #expect(replacement.files != latest.files)
+        #expect(try FileManager.default.contentsOfDirectory(atPath: folder.path).count == 2)
+    }
+
+    @Test func fifteenthCopyRetiresOnlyTheOldestManagedBackup() throws {
+        let vault = try VaultFixture()
+        let folder = vault.home.url.appending(path: "Backups")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+        let legacy = folder.appending(path: "Shisa 2026-01-01 00-00-00.000 UTC \(UUID().uuidString).shisabackup")
+        try Data("earlier backup".utf8).write(to: legacy)
+        let backups = VaultBackups(database: vault.database, paths: vault.paths)
+        let first = try backups.perform(.enable(destination: folder.path, verification: nil))
+        var expected = [String]()
+        for index in 1...14 {
+            _ = try vault.database.setUnlockTogether(true, group: "group-\(index)")
+            let saved = try backups.perform(.now)
+            #expect(!saved.skipped)
+            expected.insert(try #require(saved.files.first), at: 0)
+        }
+        #expect(try backups.perform(.list).files == expected)
+        let oldest = try #require(first.files.first)
+        #expect(!FileManager.default.fileExists(atPath: oldest))
+        #expect(try Data(contentsOf: legacy) == Data("earlier backup".utf8))
+        #expect(try FileManager.default.contentsOfDirectory(atPath: folder.path).count == 15)
+    }
+
+    @Test func rotationPreservesAReplacementAtAnOldBackupPath() throws {
+        let vault = try VaultFixture()
+        let folder = vault.home.url.appending(path: "Backups")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+        let backups = VaultBackups(database: vault.database, paths: vault.paths)
+        let first = try backups.perform(.enable(destination: folder.path, verification: nil, policy: .init(retentionCount: 1)))
+        let path = URL(filePath: try #require(first.files.first))
+        let userFile = Data("user file".utf8)
+        try userFile.write(to: path, options: .atomic)
+        let replacement = try backups.perform(.now)
+        #expect(!replacement.skipped)
+        #expect(try Data(contentsOf: path) == userFile)
+        #expect(try backups.perform(.list).files == replacement.files)
     }
 }

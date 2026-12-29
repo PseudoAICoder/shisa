@@ -12,10 +12,51 @@ import Testing
         let command = try #require(Shisa.parseAsRoot(arguments + (verify ? ["--verify-key"] : [])) as? BackupEnableCommand)
         #expect(command.destination == "backups")
         #expect(command.verifyKey == verify)
+        #expect(command.policy == BackupPolicy(intervalHours: 24, retentionCount: 14))
+    }
+
+    @Test func enableAcceptsACustomPolicy() throws {
+        let command = try #require(Shisa.parseAsRoot([
+            "backup", "enable", "--destination", "backups", "--interval-hours", "12", "--keep", "30",
+        ]) as? BackupEnableCommand)
+        #expect(command.policy == BackupPolicy(intervalHours: 12, retentionCount: 30))
+    }
+
+    @Test func configureAcceptsAPolicyWithoutADestination() throws {
+        let command = try #require(Shisa.parseAsRoot([
+            "backup", "configure", "--interval-hours", "6", "--keep", "20",
+        ]) as? BackupConfigureCommand)
+        #expect(command.policy == BackupPolicy(intervalHours: 6, retentionCount: 20))
+    }
+
+    @Test(arguments: ["enable", "configure"])
+    func rejectsInvalidPolicies(_ subcommand: String) {
+        let arguments = ["backup", subcommand] + (subcommand == "enable" ? ["--destination", "backups"] : [])
+        for policy in [["0", "14"], ["24", "0"], ["-1", "14"], ["24", "-1"], ["49", "14"], ["24", "31"], ["1.5", "14"]] {
+            #expect(throws: (any Error).self) {
+                try Shisa.parseAsRoot(arguments + ["--interval-hours", policy[0], "--keep", policy[1]])
+            }
+        }
+    }
+
+    @Test func backupHelpExplainsThePolicyAndSkippedVersions() {
+        let enable = Shisa.helpMessage(for: BackupEnableCommand.self)
+        #expect(enable.contains("--interval-hours"))
+        #expect(enable.contains("--keep"))
+        #expect(enable.contains("existing folder"))
+        let reference = CLIReference.markdown()
+        #expect(reference.contains("### shisa backup configure"))
+        #expect(reference.contains("Unchanged vault versions are skipped"))
+        let now = Shisa.helpMessage(for: BackupNowCommand.self).split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        #expect(now.contains("no new backup is saved"))
     }
 
     @Test(arguments: [
         ["backup", "enable"],
+        ["backup", "configure"],
+        ["backup", "configure", "--interval-hours", "24"],
+        ["backup", "configure", "--keep", "14"],
+        ["backup", "configure", "--interval-hours", "24", "--keep", "14", "--destination", "backups"],
         ["backup", "enable", "--destination", "backups", "--protection", "contents"],
         ["backup", "enable", "--destination", "backups", "--passphrase", "secret"],
         ["backup", "enable", "--destination", "backups", "--verify-key", "secret"],

@@ -21,12 +21,13 @@ import Testing
         }
         #expect(report.files.count == 1)
         rig.unlocker.set(.refuse(.denied))
-        guard case .backup = await rig.call(.backup(.now)),
+        guard case .backup(let duplicate) = await rig.call(.backup(.now)), duplicate.skipped,
+              case .error(.denied, _, _) = await rig.call(.backup(.configure(policy: .init(retentionCount: 1)))),
               case .error(.denied, _, _) = await rig.call(.backup(.disable)),
               case .backup(let history) = await rig.call(.backup(.list)) else {
             Issue.record("Expected saved settings to remain active")
             return
         }
-        #expect(history.files.count == 2)
+        #expect(history.files.count == 1)
     }
 }
