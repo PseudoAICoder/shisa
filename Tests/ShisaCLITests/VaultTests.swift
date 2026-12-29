@@ -65,6 +65,35 @@ func mode(_ url: URL) throws -> Int {
         var key: RecoveryKey { get throws { try RecoveryKey.parse(recoveryText) } }
     }
 
+    private struct Manifest: Decodable {
+        struct File: Decodable {
+            let path: String?
+            let name: String
+            let state: FileState
+            let deletedAt: Date?
+            let linkPaths: [String]
+            let versions: [Version]
+        }
+
+        struct Version: Decodable {
+            let id: String
+            let path: String?
+            let size: Int
+            let stored: Date
+            let replaced: Date
+            let cause: VersionCause
+        }
+
+        let formatVersion: Int
+        let files: [String: File]
+    }
+
+    private func manifest(in destination: URL) throws -> Manifest {
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        return try decoder.decode(Manifest.self, from: Data(contentsOf: destination.appending(path: "manifest.json")))
+    }
+
     func makeVault(sizes: [Int]) throws -> Vault {
         let home = try TempHome()
         let factory = SoftwareKeyFactory()
@@ -102,10 +131,20 @@ func mode(_ url: URL) throws -> Int {
         let report = try OfflineRecovery.recoverAll(from: vault.home.paths.databaseFile, key: try vault.key, destination: destination)
         #expect(report.failed.isEmpty)
         #expect(report.recovered.count == 4)
+        #expect(try mode(destination) == 0o700)
+        #expect(try mode(destination.appending(path: "manifest.json")) == 0o600)
+        let metadata = try manifest(in: destination)
+        #expect(metadata.formatVersion == 1)
+        #expect(Set(metadata.files.keys) == Set(vault.files.map { $0.entry.file.id }))
         for (entry, content) in vault.files {
-            let path = entry.links[0].path
-            let recovered = destination.appending(path: String(path.dropFirst(2)))
-            #expect(try Data(contentsOf: recovered) == content, "\(path)")
+            let file = try #require(metadata.files[entry.file.id])
+            #expect(file.name == entry.file.name)
+            #expect(file.state == .active)
+            #expect(file.linkPaths == entry.links.map(\.path))
+            #expect(file.path == entry.file.id)
+            #expect(file.versions.isEmpty)
+            let recovered = destination.appending(path: try #require(file.path))
+            #expect(try Data(contentsOf: recovered) == content)
             #expect(try mode(recovered) == 0o600)
         }
     }
@@ -115,21 +154,25 @@ func mode(_ url: URL) throws -> Int {
         let (entry, oldContent) = vault.files[0]
         let newContent = randomBytes(60)
         _ = try vault.store.update(fileID: entry.file.id, content: newContent)
-        let versionID = try #require(try vault.store.database.catalog().versions(of: entry.file.id).first).id
+        let oldVersion = try #require(try vault.store.database.catalog().versions(of: entry.file.id).first)
         let destination = vault.home.url.appending(path: "out")
 
         let report = try OfflineRecovery.recoverAll(from: vault.home.paths.databaseFile, key: try vault.key, destination: destination)
         #expect(report.failed.isEmpty)
         #expect(report.recovered.count == 2)
-        #expect(try Data(contentsOf: destination.appending(path: String(entry.links[0].path.dropFirst(2)))) == newContent)
-
-        let folder = destination.appending(path: "_versions/\(entry.file.id)", directoryHint: .isDirectory)
-        let names = try FileManager.default.contentsOfDirectory(atPath: folder.path(percentEncoded: false))
-        #expect(names.count == 1)
-        let name = try #require(names.first)
-        #expect(name.hasSuffix("-\(entry.file.name)"))
-        #expect(name.contains(versionID))
-        let kept = folder.appending(path: name)
+        let id = entry.file.id
+        #expect(try Data(contentsOf: destination.appending(path: id)) == newContent)
+        let file = try #require(try manifest(in: destination).files[id])
+        #expect(file.versions.count == 1)
+        let version = try #require(file.versions.first)
+        #expect(version.id == oldVersion.id)
+        #expect(version.size == oldContent.count)
+        #expect(version.stored == oldVersion.stored)
+        #expect(version.replaced == oldVersion.replaced)
+        #expect(version.cause == .update)
+        #expect(version.path == "versions/\(id)/\(oldVersion.id)")
+        let kept = destination.appending(path: try #require(version.path))
+        #expect(try mode(kept.deletingLastPathComponent()) == 0o700)
         #expect(try Data(contentsOf: kept) == oldContent)
         #expect(try mode(kept) == 0o600)
     }
@@ -146,12 +189,12 @@ func mode(_ url: URL) throws -> Int {
         #expect(report.failed.isEmpty)
         #expect(report.recovered.count == 2)
         for (entry, content) in vault.files {
-            #expect(try Data(contentsOf: destination.appending(path: String(entry.links[0].path.dropFirst(2)))) == content)
+            #expect(try Data(contentsOf: destination.appending(path: entry.file.id)) == content)
         }
         #expect(try FileManager.default.contentsOfDirectory(atPath: backup.path(percentEncoded: false)) == [VaultDatabase.fileName])
     }
 
-    @Test func unlinkedAndDeletedFilesAreRecoveredToTheirOwnFolders() throws {
+    @Test func unlinkedAndDeletedFilesKeepTheirMetadata() throws {
         let vault = try makeVault(sizes: [10, 20, 30])
         let unlinked = vault.files[1]
         let deleted = vault.files[2]
@@ -163,9 +206,16 @@ func mode(_ url: URL) throws -> Int {
         let report = try OfflineRecovery.recoverAll(from: vault.home.paths.databaseFile, key: try vault.key, destination: destination)
         #expect(report.failed.isEmpty)
         #expect(report.recovered.count == 3)
-        #expect(try Data(contentsOf: destination.appending(path: ".dir0/credentials")) == vault.files[0].content)
-        #expect(try Data(contentsOf: destination.appending(path: "_unlinked/\(unlinked.entry.file.id)/credentials")) == unlinked.content)
-        #expect(try Data(contentsOf: destination.appending(path: "_deleted/\(deleted.entry.file.id)/credentials")) == deleted.content)
+        for (entry, content) in vault.files {
+            #expect(try Data(contentsOf: destination.appending(path: entry.file.id)) == content)
+        }
+        let files = try manifest(in: destination).files
+        #expect(files[unlinked.entry.file.id]?.state == .active)
+        #expect(files[unlinked.entry.file.id]?.linkPaths == [])
+        #expect(files[unlinked.entry.file.id]?.deletedAt == nil)
+        #expect(files[deleted.entry.file.id]?.state == .deleted)
+        #expect(files[deleted.entry.file.id]?.linkPaths == deleted.entry.links.map(\.path))
+        #expect(files[deleted.entry.file.id]?.deletedAt != nil)
     }
 
     @Test func aWrongKeyRecoversNothingAndReportsEveryFailure() throws {
@@ -182,9 +232,11 @@ func mode(_ url: URL) throws -> Int {
         let vault = try makeVault(sizes: [10])
         let destination = vault.home.url.appending(path: "out")
         #expect(try OfflineRecovery.recoverAll(from: vault.home.paths.databaseFile, key: try vault.key, destination: destination).failed.isEmpty)
-        let again = try OfflineRecovery.recoverAll(from: vault.home.paths.databaseFile, key: try vault.key, destination: destination)
-        #expect(again.recovered.isEmpty)
-        #expect(again.failed.count == 1)
+        #expect(throws: ClientError.conflict("the output path already exists: \(destination.path(percentEncoded: false))")) {
+            try OfflineRecovery.recoverAll(from: vault.home.paths.databaseFile, key: try vault.key, destination: destination)
+        }
+        let first = vault.files[0]
+        #expect(try Data(contentsOf: destination.appending(path: first.entry.file.id)) == first.content)
     }
 
     @Test func aDamagedCiphertextFailsOnlyThatFile() throws {
@@ -192,11 +244,17 @@ func mode(_ url: URL) throws -> Int {
         let connection = try SQLiteConnection(url: vault.home.paths.databaseFile, mode: .readWrite)
         try connection.run("UPDATE files SET ciphertext = ? WHERE id = ?", [.blob(Data("{}".utf8)), .text(vault.files[0].entry.file.id)])
         try connection.execute("PRAGMA wal_checkpoint(TRUNCATE)")
-        let report = try OfflineRecovery.recoverAll(
-            from: vault.home.paths.databaseFile, key: try vault.key, destination: vault.home.url.appending(path: "out")
-        )
-        #expect(report.recovered.count == 1)
+        let destination = vault.home.url.appending(path: "out")
+        let report = try OfflineRecovery.recoverAll(from: vault.home.paths.databaseFile, key: try vault.key, destination: destination)
+        let damagedID = vault.files[0].entry.file.id
+        let goodID = vault.files[1].entry.file.id
+        #expect(report.recovered == [goodID])
         #expect(report.failed.count == 1)
+        let files = try manifest(in: destination).files
+        #expect(Set(files.keys) == Set([damagedID, goodID]))
+        #expect(files[damagedID]?.path == nil)
+        #expect(files[goodID]?.path == goodID)
+        #expect(try FileManager.default.contentsOfDirectory(atPath: destination.path()).sorted() == [goodID, "manifest.json"])
     }
 
     @Test func aMissingStoreIsAClearFailure() throws {
@@ -206,14 +264,26 @@ func mode(_ url: URL) throws -> Int {
         }
     }
 
-    @Test func entryPathsCannotEscapeTheFolder() throws {
-        #expect(try OfflineRecovery.relativePath(for: "~/.aws/credentials") == ".aws/credentials")
-        #expect(try OfflineRecovery.relativePath(for: "/etc/hosts") == "_absolute/etc/hosts")
-        #expect(throws: ClientError.self) { try OfflineRecovery.relativePath(for: "~/../../etc/passwd") }
-        #expect(throws: ClientError.self) { try OfflineRecovery.relativePath(for: "~") }
-        #expect(OfflineRecovery.safeName("../x", fallback: "f") == "f")
-        #expect(OfflineRecovery.safeName("..", fallback: "f") == "f")
-        #expect(OfflineRecovery.safeName("credentials", fallback: "f") == "credentials")
+    @Test func allLinkPathsStayInTheManifest() throws {
+        let vault = try makeVault(sizes: [10])
+        let file = vault.files[0].entry.file
+        let connection = try SQLiteConnection(url: vault.home.paths.databaseFile, mode: .readWrite)
+        let additionalPath = "~/../outside"
+        try connection.run(
+            "INSERT INTO links (id, file_id, path, added, mac) VALUES (?, ?, ?, ?, ?)",
+            [.text(VaultID.make()), .text(file.id), .text(additionalPath), .integer(0), .blob(Data())]
+        )
+        try VaultDatabase.checkpoint(connection)
+        let destination = vault.home.url.appending(path: "out")
+
+        let report = try OfflineRecovery.recoverAll(from: vault.home.paths.databaseFile, key: try vault.key, destination: destination)
+        #expect(report.recovered == [file.id])
+        #expect(report.failed.isEmpty)
+        let expectedPaths = Set(vault.files[0].entry.links.map(\.path) + [additionalPath])
+        let metadata = try #require(try manifest(in: destination).files[file.id])
+        #expect(Set(metadata.linkPaths) == expectedPaths)
+        #expect(try FileManager.default.contentsOfDirectory(atPath: destination.path()).sorted() == [file.id, "manifest.json"])
+        #expect(!FileManager.default.fileExists(atPath: vault.home.url.appending(path: "outside").path()))
     }
 
     @Test func theSourceMayBeTheFolderOrTheFile() throws {

@@ -2,11 +2,11 @@
 
 ## Setup
 
-After recovery key confirmation and before Notifications, offer automatic backups. **Set Up Later** skips this step. The same controls are available in Settings. Existing users can use Settings without repeating setup.
+After recovery key confirmation and before Notifications, offer automatic backups. **Set Up Later** skips this step. The setup assistant does not ask for the recovery key again. After setup, open Settings and find **Vault backups**. Choose a folder and click **Turn On and Back Up Now**.
 
 Choose a folder in iCloud Drive or another existing folder. Suggest Shisa Backups. If iCloud Drive is unavailable, offer Open iCloud Settings. Shisa uses ordinary files and no private iCloud container.
 
-Shisa encrypts every backup with the vault recovery public keys. Keep the recovery key separate from the backups. Optionally paste the saved key into a hidden field to verify it. The client derives both public keys and sends only those to the daemon. A mismatch stops setup before it writes a backup or changes settings. Verification does not prove that a user will still have the key later.
+Shisa encrypts every backup with the vault recovery public keys. Keep the recovery key separate from the backups. In Settings, you can select **Check that my recovery key matches this vault** and paste the saved key into the secure field. The client derives both public keys and sends only those to the daemon. A mismatch stops the operation before it writes a backup or changes settings. Verification does not prove that a user will still have the key later.
 
 Approve the destination and save the first backup. Show any error and keep setup available for retry.
 
@@ -18,9 +18,26 @@ Show the destination, newest backup in the folder, Show in Finder, Back Up Now, 
 
 ## Recovery
 
-Open **Restore from Backup** in Settings or during vault creation. Select a backup or a folder and choose the dated copy. Enter the original vault recovery key. Preview names and version counts. Restore to a new, private folder. Existing files and the active vault stay unchanged.
+The app shows the Terminal command in Settings and during vault creation. Recovery does not import files into the active vault. Use the recovery key for the original vault. Keep the output folder private. Its contents and metadata are unencrypted.
 
-The output contains ordinary unencrypted files. Deleted files, previous versions, and files without links have separate directories. Use Create Vault to make new device credentials on a replacement Mac. Protect the recovered files that you want in the new vault. Recovery does not recreate approvals or file links automatically.
+Use the first command for a backup archive. Use the second for a vault database. Choose a new output folder inside an existing folder.
+
+```sh
+shisa backup restore "$backup" --output ~/Recovered
+shisa recover --key - --from "$vault" --to ~/Recovered
+```
+
+Both commands use the same layout.
+
+| Relative path | Contents |
+| --- | --- |
+| `<file-id>` | Latest contents of one file, including a deleted file or a file without links |
+| `versions/<file-id>/<version-id>` | Contents of one earlier version |
+| `manifest.json` | Format version and file metadata indexed by Shisa ID |
+
+Read `files` in the manifest to find a file by its original name or link paths. Each entry lists the file state, size, mode, groups, dates, and earlier versions. Paths to recovered contents are relative to the output folder. Two files with the same original name have separate IDs. Multiple links to one file share a single copy. Treat names and link paths as reference data. Offline recovery cannot verify the database metadata with the Mac keychain.
+
+If a file cannot be decrypted, `shisa recover` reports the error and keeps the contents it could recover. The backup command publishes the folder only after all files are recovered. Use `shisa recover --key - --verify` to check the current vault without writing files.
 
 ## CLI
 

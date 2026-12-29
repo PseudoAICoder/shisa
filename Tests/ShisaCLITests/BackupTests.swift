@@ -36,18 +36,16 @@ import Testing
         _ = try vault.store.delete(fileID: deleted.entry.file.id)
         vault.store.database.close()
 
+        let key = try vault.key
+        let direct = vault.home.url.appending(path: "direct-recovery")
+        let directReport = try OfflineRecovery.recoverAll(from: vault.home.paths.databaseFile, key: key, destination: direct)
         let snapshot = try Data(contentsOf: vault.home.paths.databaseFile)
         let source = vault.home.url.appending(path: "backup")
-        let key = try vault.key
         let backup = try encrypted ? BackupEncryption.seal(snapshot, recipient: key.publicKeys) : snapshot
         try backup.write(to: source)
         try FileManager.default.removeItem(at: vault.home.paths.supportDirectory)
 
         let output = vault.home.url.appending(path: "recovered")
-        let preview = try BackupRestore.preview(from: source, key: key)
-        #expect(Set(preview.map { $0.file.id }) == Set([first.entry.file.id, deleted.entry.file.id]))
-        #expect(preview.first { $0.file.id == first.entry.file.id }?.versions.count == 1)
-        #expect(!FileManager.default.fileExists(atPath: output.path(percentEncoded: false)))
         var prompts = 0
         let report = try BackupRestore.extract(from: source, to: output) {
             prompts += 1
@@ -55,14 +53,16 @@ import Testing
         }
         #expect(prompts == 1)
 
+        #expect(report == directReport)
         #expect(report.recovered.count == 3)
-        #expect(try Data(contentsOf: output.appending(path: ".dir0/credentials")) == replacement)
-        #expect(try Data(contentsOf: output.appending(path: "_deleted/\(deleted.entry.file.id)/credentials")) == deleted.content)
-        let versions = output.appending(path: "_versions/\(first.entry.file.id)")
-        let version = try #require(FileManager.default.contentsOfDirectory(at: versions, includingPropertiesForKeys: nil).first)
-        #expect(try Data(contentsOf: version) == first.content)
-        #expect(try mode(version) == 0o600)
+        #expect(try Data(contentsOf: output.appending(path: first.entry.file.id)) == replacement)
+        #expect(try Data(contentsOf: output.appending(path: deleted.entry.file.id)) == deleted.content)
+        let version = try #require(report.recovered.first { $0.hasPrefix("versions/") })
+        #expect(try Data(contentsOf: output.appending(path: version)) == first.content)
+        #expect(try mode(output.appending(path: version)) == 0o600)
         #expect(try mode(output) == 0o700)
+        let metadata = try Data(contentsOf: output.appending(path: "manifest.json"))
+        #expect(try metadata == Data(contentsOf: direct.appending(path: "manifest.json")))
         #expect(try Data(contentsOf: source) == backup)
     }
 
@@ -108,9 +108,6 @@ import Testing
         try archive.write(to: source)
         let wrongKey = try RecoveryKey.generate()
 
-        #expect(throws: ClientError.self) {
-            try BackupRestore.preview(from: source, key: wrongKey)
-        }
         #expect(throws: ClientError.self) {
             try BackupRestore.extract(from: source, to: output, recoveryKey: { wrongKey })
         }
