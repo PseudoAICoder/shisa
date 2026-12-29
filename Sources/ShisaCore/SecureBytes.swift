@@ -6,81 +6,126 @@ public enum SecureBytesError: Error, Equatable, Sendable {
     case wiped
 }
 
+final class LockedMemoryBudget: @unchecked Sendable {
+    private let lock = NSLock()
+    private var availableBytes: Int
+
+    init(limit: Int) {
+        availableBytes = limit
+    }
+
+    func reserve(_ length: Int) -> Bool {
+        lock.withLock {
+            guard length <= availableBytes else { return false }
+            availableBytes -= length
+            return true
+        }
+    }
+
+    func release(_ length: Int) {
+        lock.withLock { availableBytes += length }
+    }
+}
+
 /// Plaintext held in page-aligned, `mlock`ed memory that is zeroed on `wipe()` and on release.
 public final class SecureBytes: @unchecked Sendable {
+    private static let budget = LockedMemoryBudget(limit: 64 * 1024 * 1024)
     public let count: Int
-    private let base: UnsafeMutableRawPointer
+    private var base: UnsafeMutableRawPointer?
     private let mappedLength: Int
-    private var locked: Bool
+    private let budget: LockedMemoryBudget
     private let lock = NSLock()
-    private var isWiped = false
 
-    public init(count: Int) throws {
+    public convenience init(count: Int) throws {
+        try self.init(count: count, budget: Self.budget)
+    }
+
+    init(
+        count: Int,
+        budget: LockedMemoryBudget,
+        lockMemory: (UnsafeRawPointer, Int) -> Int32 = mlock
+    ) throws {
         let page = Int(getpagesize())
-        let length = max(page, (count + page - 1) / page * page)
+        let (rounded, overflow) = count.addingReportingOverflow(page - 1)
+        guard count >= 0, !overflow else { throw SecureBytesError.allocationFailed }
+        let length = max(page, rounded / page * page)
+        guard budget.reserve(length) else { throw SecureBytesError.allocationFailed }
         guard let pointer = mmap(nil, length, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0),
               pointer != MAP_FAILED
-        else { throw SecureBytesError.allocationFailed }
+        else {
+            budget.release(length)
+            throw SecureBytesError.allocationFailed
+        }
+        guard lockMemory(pointer, length) == 0 else {
+            _ = memset_s(pointer, length, 0, length)
+            munmap(pointer, length)
+            budget.release(length)
+            throw SecureBytesError.allocationFailed
+        }
         self.base = pointer
         self.mappedLength = length
         self.count = count
-        self.locked = mlock(pointer, length) == 0
+        self.budget = budget
     }
 
     public convenience init(copying bytes: UnsafeRawBufferPointer) throws {
         try self.init(count: bytes.count)
-        if let source = bytes.baseAddress, bytes.count > 0 {
-            base.copyMemory(from: source, byteCount: bytes.count)
-        }
+        try copy(from: bytes)
     }
 
-    /// Copies `data` into locked memory, then zeroes `data`'s buffer.
+    /// Copies `data` into locked memory. Zeroes and clears `data` even if initialization fails.
     public convenience init(consuming data: inout Data) throws {
-        try self.init(count: data.count)
-        data.withUnsafeMutableBytes { buffer in
-            if let source = buffer.baseAddress, buffer.count > 0 {
-                base.copyMemory(from: source, byteCount: buffer.count)
-                _ = memset_s(source, buffer.count, 0, buffer.count)
-            }
+        try self.init(consuming: &data, budget: Self.budget)
+    }
+
+    convenience init(
+        consuming data: inout Data,
+        budget: LockedMemoryBudget,
+        lockMemory: (UnsafeRawPointer, Int) -> Int32 = mlock
+    ) throws {
+        defer { data.zeroAndClear() }
+        try self.init(count: data.count, budget: budget, lockMemory: lockMemory)
+        try data.withUnsafeBytes { try copy(from: $0) }
+    }
+
+    private func copy(from bytes: UnsafeRawBufferPointer) throws {
+        guard let source = bytes.baseAddress, !bytes.isEmpty else { return }
+        try withUnsafeMutableBytes { buffer in
+            buffer.copyMemory(from: UnsafeRawBufferPointer(start: source, count: bytes.count))
         }
-        data = Data()
     }
 
     deinit {
-        _ = memset_s(base, mappedLength, 0, mappedLength)
-        if locked { munlock(base, mappedLength) }
-        munmap(base, mappedLength)
+        wipe()
     }
 
     public var wiped: Bool {
-        lock.withLock { isWiped }
+        lock.withLock { base == nil }
     }
 
-    /// Zeroes the bytes and unlocks the memory. Later reads throw `SecureBytesError.wiped`.
+    /// Zeroes and unmaps the locked memory. Later reads throw `SecureBytesError.wiped`.
     public func wipe() {
         lock.withLock {
-            guard !isWiped else { return }
+            guard let base else { return }
             _ = memset_s(base, mappedLength, 0, mappedLength)
-            if locked {
-                munlock(base, mappedLength)
-                locked = false
-            }
-            isWiped = true
+            munmap(base, mappedLength)
+            self.base = nil
+            budget.release(mappedLength)
         }
     }
 
     public func withUnsafeBytes<R>(_ body: (UnsafeRawBufferPointer) throws -> R) throws -> R {
-        lock.lock()
-        defer { lock.unlock() }
-        guard !isWiped else { throw SecureBytesError.wiped }
-        return try body(UnsafeRawBufferPointer(start: base, count: count))
+        try lock.withLock {
+            guard let base else { throw SecureBytesError.wiped }
+            return try body(UnsafeRawBufferPointer(start: base, count: count))
+        }
     }
 
     public func withUnsafeMutableBytes<R>(_ body: (UnsafeMutableRawBufferPointer) throws -> R) throws -> R {
-        lock.lock()
-        defer { lock.unlock() }
-        guard !isWiped else { throw SecureBytesError.wiped }
-        return try body(UnsafeMutableRawBufferPointer(start: base, count: count))
+        try lock.withLock {
+            guard let base else { throw SecureBytesError.wiped }
+            return try body(UnsafeMutableRawBufferPointer(start: base, count: count))
+        }
     }
 }
 

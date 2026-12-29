@@ -154,14 +154,17 @@ import Testing
         let ecdhSecret = try keys.device.sharedSecretFromKeyAgreement(with: P256.KeyAgreement.PublicKey(x963Representation: device.epk!))
         let genuine = keys.device.publicKeys.hybridRecipient
         #expect(throws: Never.self) {
-            try StoreCrypto.unwrap(candidate, mlkemSecret: mlkemSecret, ecdhSecret: ecdhSecret, recipient: genuine, id: id)
+            try StoreCrypto.unwrap(candidate, output: SecureBytes(count: 32), material: SecureBytes(count: 64),
+                                   mlkemSecret: mlkemSecret, ecdhSecret: ecdhSecret, recipient: genuine, id: id)
         }
         let otherType = HybridRecipient(type: "se-other", mlkemPublic: genuine.mlkemPublic, ecPublic: genuine.ecPublic)
         #expect(throws: StoreCryptoError.unwrapFailed) {
-            try StoreCrypto.unwrap(candidate, mlkemSecret: mlkemSecret, ecdhSecret: ecdhSecret, recipient: otherType, id: id)
+            try StoreCrypto.unwrap(candidate, output: SecureBytes(count: 32), material: SecureBytes(count: 64),
+                                   mlkemSecret: mlkemSecret, ecdhSecret: ecdhSecret, recipient: otherType, id: id)
         }
         #expect(throws: StoreCryptoError.unwrapFailed) {
-            try StoreCrypto.unwrap(candidate, mlkemSecret: mlkemSecret, ecdhSecret: ecdhSecret, recipient: genuine,
+            try StoreCrypto.unwrap(candidate, output: SecureBytes(count: 32), material: SecureBytes(count: 64),
+                                   mlkemSecret: mlkemSecret, ecdhSecret: ecdhSecret, recipient: genuine,
                                    id: "0000000000000000")
         }
     }
@@ -284,5 +287,65 @@ import Testing
         #expect(throws: StoreCryptoError.invalidID) {
             try StoreCrypto.seal(fakeContent(1), id: "../../etc", to: keys.publicKeys)
         }
+    }
+}
+
+extension StoreCryptoTests {
+    @Test func unauthenticatedOutputIsWiped() throws {
+        let key = SymmetricKey(size: .bits256)
+        let marker = randomContent(4096)
+        let output = try SecureBytes(count: marker.count)
+        var sealed = try StoreCrypto.sealLocked(marker, using: key, authenticating: Data())
+        sealed[sealed.endIndex - 1] ^= 1
+        #expect(throws: StoreCryptoError.decryptionFailed) {
+            try StoreCrypto.openLocked(sealed, using: key, authenticating: Data(), into: output)
+        }
+        #expect(output.wiped)
+    }
+
+    @Test func cancelledOpenWipesOutput() async throws {
+        let output = try SecureBytes(count: 32)
+        let key = SymmetricKey(size: .bits256)
+        let sealed = try StoreCrypto.sealLocked(randomContent(32), using: key, authenticating: Data())
+        let task = Task {
+            withUnsafeCurrentTask { $0?.cancel() }
+            try StoreCrypto.openLocked(sealed, using: key, authenticating: Data(), into: output)
+        }
+        await #expect(throws: CancellationError.self) { try await task.value }
+        #expect(output.wiped)
+    }
+
+    @Test func exhaustedOutputDoesNotRequestKey() throws {
+        var document = try sealed()
+        document.sealed = Data(count: (64 << 20) + 29)
+        #expect(throws: SecureBytesError.allocationFailed) {
+            try StoreCrypto.decrypt(document, expectedID: id) {
+                Issue.record("The operation requested a key before it reserved space for the content.")
+                throw StoreCryptoError.unwrapFailed
+            }
+        }
+    }
+
+    @Test func concurrentDecryptionAndExpiry() async throws {
+        let marker = randomContent(2048)
+        let document = try StoreCrypto.seal(marker, id: id, to: keys.publicKeys)
+        #expect(try document.encoded().range(of: marker) == nil)
+        let fileKey = try StoreCrypto.unwrapFileKey(document, expectedID: id, device: keys.device)
+        defer { fileKey.wipe() }
+        let clock = FakeClock()
+        let grants = GrantTable(clock: clock)
+        let outputs = try await withThrowingTaskGroup(of: SecureBytes.self) { group in
+            for _ in 0..<8 {
+                group.addTask { try StoreCrypto.open(document, expectedID: document.id, fileKey: fileKey) }
+            }
+            return try await group.reduce(into: [SecureBytes]()) { $0.append($1) }
+        }
+        for (index, output) in outputs.enumerated() {
+            #expect(try contents(of: output) == marker)
+            grants.add(fileID: String(index), plaintext: output, source: .open, expiry: .at(clock.now().addingTimeInterval(1)))
+        }
+        clock.advance(by: 1)
+        #expect(grants.liveGrant("0") == nil)
+        #expect(outputs.allSatisfy { $0.wiped })
     }
 }

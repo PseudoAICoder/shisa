@@ -163,7 +163,7 @@ final class SecureEnclaveSession: UnlockSession {
         context.invalidate()
     }
 
-    func unwrapFileKey(_ document: StoreDocument, expectedID: String) throws -> SymmetricKey {
+    func unwrapFileKey(_ document: StoreDocument, expectedID: String) throws -> SecureBytes {
         try StoreCrypto.unwrapFileKey(document, expectedID: expectedID, device: keys)
     }
 }

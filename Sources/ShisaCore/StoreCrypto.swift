@@ -1,5 +1,6 @@
 import CryptoKit
 import Foundation
+import Security
 
 /// The device recipient's private keys (spec 4.5): an ML-KEM-1024 key and a P-256 key-agreement key. Software keys in
 /// tests, Secure Enclave keys in the daemon.
@@ -199,8 +200,11 @@ public enum StoreCrypto {
         to recipients: RecipientPublicKeys
     ) throws -> StoreDocument {
         guard VaultID.isValid(id) else { throw StoreCryptoError.invalidID }
-        let fileKey = SymmetricKey(size: .bits256)
-        let sealed = try combined(AES.GCM.seal(plaintext, using: fileKey, authenticating: fileAAD(id: id)))
+        let fileKey = try newKey()
+        defer { fileKey.wipe() }
+        let sealed = try fileKey.withUnsafeBytes {
+            try sealLocked(plaintext, using: SymmetricKey(data: $0), authenticating: fileAAD(id: id))
+        }
         return StoreDocument(
             id: id,
             recipients: [
@@ -216,7 +220,7 @@ public enum StoreCrypto {
         return combined
     }
 
-    static func wrapForDevice(_ fileKey: SymmetricKey, id: String, recipient: DevicePublicKeys) throws -> StoreRecipient {
+    static func wrapForDevice(_ fileKey: SecureBytes, id: String, recipient: DevicePublicKeys) throws -> StoreRecipient {
         let ephemeral = P256.KeyAgreement.PrivateKey()
         let ecdhSecret = try ephemeral.sharedSecretFromKeyAgreement(with: recipient.p256)
         var entry = try wrap(fileKey, id: id, recipient: recipient.hybridRecipient, mlkem: recipient.mlkem,
@@ -227,7 +231,7 @@ public enum StoreCrypto {
         return entry
     }
 
-    static func wrapForRecovery(_ fileKey: SymmetricKey, id: String, recipient: RecoveryPublicKeys) throws -> StoreRecipient {
+    static func wrapForRecovery(_ fileKey: SecureBytes, id: String, recipient: RecoveryPublicKeys) throws -> StoreRecipient {
         let ephemeral = Curve25519.KeyAgreement.PrivateKey()
         let ecdhSecret = try ephemeral.sharedSecretFromKeyAgreement(with: recipient.x25519)
         return try wrap(fileKey, id: id, recipient: recipient.hybridRecipient, mlkem: recipient.mlkem,
@@ -235,7 +239,7 @@ public enum StoreCrypto {
     }
 
     static func wrap(
-        _ fileKey: SymmetricKey,
+        _ fileKey: SecureBytes,
         id: String,
         recipient: HybridRecipient,
         mlkem: MLKEM1024.PublicKey,
@@ -244,50 +248,59 @@ public enum StoreCrypto {
     ) throws -> StoreRecipient {
         let encapsulation = try mlkem.encapsulate()
         let label = wrapLabel(type: recipient.type, id: id)
-        let key = wrappingKey(mlkemSecret: encapsulation.sharedSecret, ecdhSecret: ecdhSecret,
+        let key = try wrappingKey(material: SecureBytes(count: 64), mlkemSecret: encapsulation.sharedSecret, ecdhSecret: ecdhSecret,
                               kem: encapsulation.encapsulated, epk: epk, recipient: recipient, label: label)
-        let box = try fileKey.withUnsafeBytes { bytes in
-            try AES.GCM.seal(bytes, using: key, authenticating: label)
+        let wrapped = try fileKey.withUnsafeBytes { bytes in
+            try sealLocked(bytes, using: key, authenticating: label)
         }
-        return StoreRecipient(type: recipient.type, kem: encapsulation.encapsulated, epk: epk, wrapped: try combined(box))
+        return StoreRecipient(type: recipient.type, kem: encapsulation.encapsulated, epk: epk, wrapped: wrapped)
     }
 
     static func wrappingKey(
+        material: SecureBytes,
         mlkemSecret: SymmetricKey,
         ecdhSecret: SharedSecret,
         kem: Data,
         epk: Data,
         recipient: HybridRecipient,
         label: Data
-    ) -> SymmetricKey {
-        var inputKeyMaterial = Data()
-        defer { inputKeyMaterial.zeroAndClear() }
-        mlkemSecret.withUnsafeBytes { inputKeyMaterial.append(contentsOf: $0) }
-        ecdhSecret.withUnsafeBytes { inputKeyMaterial.append(contentsOf: $0) }
-        return HKDF<SHA384>.deriveKey(
-            inputKeyMaterial: SymmetricKey(data: inputKeyMaterial),
-            salt: kem + epk + recipient.mlkemPublic + recipient.ecPublic,
-            info: label,
-            outputByteCount: 32
-        )
+    ) throws -> SymmetricKey {
+        defer { material.wipe() }
+        return try material.withUnsafeMutableBytes { buffer in
+            try mlkemSecret.withUnsafeBytes { first in
+                try ecdhSecret.withUnsafeBytes { second in
+                    guard first.count == 32, second.count == 32 else { throw StoreCryptoError.unwrapFailed }
+                    buffer.copyMemory(from: first)
+                    UnsafeMutableRawBufferPointer(rebasing: buffer[32...]).copyMemory(from: second)
+                }
+            }
+            return HKDF<SHA384>.deriveKey(
+                inputKeyMaterial: SymmetricKey(data: UnsafeRawBufferPointer(buffer)),
+                salt: kem + epk + recipient.mlkemPublic + recipient.ecPublic,
+                info: label,
+                outputByteCount: 32
+            )
+        }
     }
 
     static func unwrap(
         _ candidate: WrappedCandidate,
+        output: SecureBytes,
+        material: SecureBytes,
         mlkemSecret: SymmetricKey,
         ecdhSecret: SharedSecret,
         recipient: HybridRecipient,
         id: String
-    ) throws -> SymmetricKey {
+    ) throws -> SecureBytes {
         let label = wrapLabel(type: recipient.type, id: id)
-        let key = wrappingKey(mlkemSecret: mlkemSecret, ecdhSecret: ecdhSecret, kem: candidate.kem, epk: candidate.epk,
+        let key = try wrappingKey(material: material, mlkemSecret: mlkemSecret, ecdhSecret: ecdhSecret, kem: candidate.kem, epk: candidate.epk,
                               recipient: recipient, label: label)
-        guard let box = try? AES.GCM.SealedBox(combined: candidate.wrapped),
-              var keyBytes = try? AES.GCM.open(box, using: key, authenticating: label)
-        else { throw StoreCryptoError.unwrapFailed }
-        defer { keyBytes.zeroAndClear() }
-        guard keyBytes.count == 32 else { throw StoreCryptoError.unwrapFailed }
-        return SymmetricKey(data: keyBytes)
+        do {
+            try openLocked(candidate.wrapped, using: key, authenticating: label, into: output)
+            return output
+        } catch StoreCryptoError.decryptionFailed {
+            throw StoreCryptoError.unwrapFailed
+        }
     }
 
     static func checkHeader(_ document: StoreDocument, expectedID: String) throws {
@@ -317,20 +330,23 @@ public enum StoreCrypto {
         _ document: StoreDocument,
         expectedID: String,
         device: some HybridDeviceSecret
-    ) throws -> SymmetricKey {
+    ) throws -> SecureBytes {
         try checkHeader(document, expectedID: expectedID)
         let recipient = device.publicKeys.hybridRecipient
         let wraps = try candidates(document, type: RecipientType.device) { $0.deviceTag == recipient.type }
         for candidate in wraps {
-            guard candidate.kem.count == mlkemCiphertextSize,
+            try Task.checkCancellation()
+            guard candidate.wrapped.count == 60, candidate.kem.count == mlkemCiphertextSize,
                   let epk = try? P256.KeyAgreement.PublicKey(x963Representation: candidate.epk)
             else { continue }
+            let output = try SecureBytes(count: 32)
+            let material = try SecureBytes(count: 64)
             let mlkemSecret = try device.decapsulate(candidate.kem)
             let ecdhSecret = try device.sharedSecretFromKeyAgreement(with: epk)
-            if let key = try? unwrap(candidate, mlkemSecret: mlkemSecret, ecdhSecret: ecdhSecret, recipient: recipient,
-                                     id: expectedID) {
-                return key
-            }
+            do {
+                return try unwrap(candidate, output: output, material: material, mlkemSecret: mlkemSecret,
+                                  ecdhSecret: ecdhSecret, recipient: recipient, id: expectedID)
+            } catch StoreCryptoError.unwrapFailed { continue }
         }
         throw StoreCryptoError.unwrapFailed
     }
@@ -340,46 +356,99 @@ public enum StoreCrypto {
         _ document: StoreDocument,
         expectedID: String,
         recovery: RecoveryKey
-    ) throws -> SymmetricKey {
+    ) throws -> SecureBytes {
         try checkHeader(document, expectedID: expectedID)
         let recipient = recovery.publicKeys.hybridRecipient
         let wraps = try candidates(document, type: recipient.type) { $0.type == recipient.type }
         return try unwrapRecoveryKey(wraps, id: expectedID, recovery: recovery)
     }
 
-    static func unwrapRecoveryKey(_ wraps: [WrappedCandidate], id expectedID: String, recovery: RecoveryKey) throws -> SymmetricKey {
+    static func unwrapRecoveryKey(_ wraps: [WrappedCandidate], id expectedID: String, recovery: RecoveryKey) throws -> SecureBytes {
         let recipient = recovery.publicKeys.hybridRecipient
         for candidate in wraps {
-            guard candidate.kem.count == mlkemCiphertextSize,
-                  let epk = try? Curve25519.KeyAgreement.PublicKey(rawRepresentation: candidate.epk),
-                  let mlkemSecret = try? recovery.mlkem.decapsulate(candidate.kem),
+            try Task.checkCancellation()
+            guard candidate.wrapped.count == 60, candidate.kem.count == mlkemCiphertextSize,
+                  let epk = try? Curve25519.KeyAgreement.PublicKey(rawRepresentation: candidate.epk)
+            else { continue }
+            let output = try SecureBytes(count: 32)
+            let material = try SecureBytes(count: 64)
+            guard let mlkemSecret = try? recovery.mlkem.decapsulate(candidate.kem),
                   let ecdhSecret = try? recovery.x25519.sharedSecretFromKeyAgreement(with: epk)
             else { continue }
-            if let key = try? unwrap(candidate, mlkemSecret: mlkemSecret, ecdhSecret: ecdhSecret, recipient: recipient,
-                                     id: expectedID) {
-                return key
-            }
+            do {
+                return try unwrap(candidate, output: output, material: material, mlkemSecret: mlkemSecret,
+                                  ecdhSecret: ecdhSecret, recipient: recipient, id: expectedID)
+            } catch StoreCryptoError.unwrapFailed { continue }
         }
         throw StoreCryptoError.unwrapFailed
     }
 
-    /// Decrypts the sealed content with an already unwrapped file key.
-    public static func open(_ document: StoreDocument, expectedID: String, fileKey: SymmetricKey) throws -> SecureBytes {
+    static func newKey() throws -> SecureBytes {
+        let key = try SecureBytes(count: 32)
+        try key.withUnsafeMutableBytes { bytes in
+            guard SecRandomCopyBytes(kSecRandomDefault, bytes.count, bytes.baseAddress!) == errSecSuccess
+            else { throw StoreCryptoError.encryptionFailed }
+        }
+        return key
+    }
+
+    static func sealLocked(_ plaintext: some DataProtocol, using key: SymmetricKey, authenticating aad: Data) throws -> Data {
+        let scratch = try SecureBytes(count: plaintext.count)
+        defer { scratch.wipe() }
+        let nonce = AES.GCM.Nonce()
+        var tag = Data(count: 16)
+        return try scratch.withUnsafeMutableBytes { buffer in
+            guard plaintext.copyBytes(to: buffer) == buffer.count else { throw StoreCryptoError.encryptionFailed }
+            try tag.withUnsafeMutableBytes { (destination: UnsafeMutableRawBufferPointer) in
+                var message = unsafe MutableRawSpan(_unsafeBytes: buffer)
+                var output = unsafe OutputRawSpan(buffer: destination, initializedCount: 0)
+                try AES.GCM.seal(inPlace: &message, using: key, nonce: nonce,
+                                 authenticating: aad.bytes, tag: &output)
+            }
+            return Data(nonce) + Data(buffer) + tag
+        }
+    }
+
+    static func openLocked(_ combined: Data, using key: SymmetricKey, authenticating aad: Data, into output: SecureBytes) throws {
+        do {
+            try Task.checkCancellation()
+            guard combined.count == output.count + 28 else { throw StoreCryptoError.decryptionFailed }
+            let nonce = try AES.GCM.Nonce(data: combined.prefix(12))
+            let tag = combined.suffix(16)
+            try output.withUnsafeMutableBytes { buffer in
+                combined.dropFirst(12).dropLast(16).copyBytes(to: buffer)
+                var message = unsafe MutableRawSpan(_unsafeBytes: buffer)
+                try AES.GCM.open(inPlace: &message, using: key, nonce: nonce, authenticating: aad.bytes, tag: tag.bytes)
+            }
+            try Task.checkCancellation()
+        } catch {
+            output.wipe()
+            if error is CancellationError { throw error }
+            throw StoreCryptoError.decryptionFailed
+        }
+    }
+
+    public static func open(_ document: StoreDocument, expectedID: String, fileKey: SecureBytes) throws -> SecureBytes {
+        try decrypt(document, expectedID: expectedID) { fileKey }
+    }
+
+    static func decrypt(_ document: StoreDocument, expectedID: String, unwrap: () throws -> SecureBytes) throws -> SecureBytes {
         try checkHeader(document, expectedID: expectedID)
-        guard let box = try? AES.GCM.SealedBox(combined: document.sealed),
-              var plaintext = try? AES.GCM.open(box, using: fileKey, authenticating: fileAAD(id: expectedID))
-        else { throw StoreCryptoError.decryptionFailed }
-        defer { plaintext.zeroAndClear() }
-        return try SecureBytes(consuming: &plaintext)
+        try Task.checkCancellation()
+        guard let size = document.plaintextSize else { throw StoreCryptoError.decryptionFailed }
+        let output = try SecureBytes(count: size)
+        let key = try unwrap()
+        try key.withUnsafeBytes { bytes in
+            try openLocked(document.sealed, using: SymmetricKey(data: bytes), authenticating: fileAAD(id: expectedID), into: output)
+        }
+        return output
     }
 
     public static func decrypt(_ document: StoreDocument, expectedID: String, device: some HybridDeviceSecret) throws -> SecureBytes {
-        let fileKey = try unwrapFileKey(document, expectedID: expectedID, device: device)
-        return try open(document, expectedID: expectedID, fileKey: fileKey)
+        try decrypt(document, expectedID: expectedID) { try unwrapFileKey(document, expectedID: expectedID, device: device) }
     }
 
     public static func decrypt(_ document: StoreDocument, expectedID: String, recovery: RecoveryKey) throws -> SecureBytes {
-        let fileKey = try unwrapFileKey(document, expectedID: expectedID, recovery: recovery)
-        return try open(document, expectedID: expectedID, fileKey: fileKey)
+        try decrypt(document, expectedID: expectedID) { try unwrapFileKey(document, expectedID: expectedID, recovery: recovery) }
     }
 }
