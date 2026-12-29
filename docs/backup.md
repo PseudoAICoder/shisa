@@ -18,9 +18,26 @@ Approve the destination and save the first backup. Show any error and keep setup
 
 ## Daily use
 
-The daemon works when the app is closed. After a vault change, save after five quiet minutes or one hour of continuous changes. Skip unchanged data. Retry after destination failure. Check for unsaved changes after a restart. Never substitute a different folder. Do not write into a watched folder, the vault folder, or the mount point.
+Open **Settings → Backup → Manage backup…**. Adjust the dials and click **Save Backup Settings**. The same choices are available when you turn on backups.
 
-When backup is enabled, show **Backup is enabled.** and **Manage backup…** in one row. In the dialog, show the destination, newest backup in the folder, Show in Finder, Back Up Now, Change Folder, and Turn Off Backups. Changing or disabling the destination preserves existing copies. Users manage their own backup history. A successful local save does not confirm an iCloud upload. Check upload progress in Finder.
+| Setting | Default | Range |
+| --- | --- | --- |
+| Backup interval | 24 hours | 1 to 48 hours |
+| Backups to keep | 14 copies | 1 to 30 copies |
+
+The daemon runs while the app is closed. It checks the vault at the specified interval. If a check is overdue at startup, it runs on the next timer tick. It retries failed saves in the original folder. It never selects a different folder.
+
+Each changed row in a vault data table advances a persistent counter in the same transaction. A rollback also rolls back the counter. The daemon records the counter from the completed snapshot. If the newest managed copy has that version and its contents still match, Shisa skips the backup. This also applies to **Back Up Now**. A missing or replaced copy does not prevent a new backup.
+
+A successful save starts a new interval. A scheduled check that finds no changes starts the next interval. A manual check that finds no changes leaves the schedule alone.
+
+### Retention
+
+Shisa keeps the newest managed copies in the selected folder. After a successful save, it removes excess older copies. Reducing the limit removes excess copies when you approve the change. The limit counts copies, not days.
+
+Each new filename contains the first 128 bits of the SHA-256 digest of the two recovery public keys. This identifier links backups from the same vault. The version number stays out of the filename. Shisa records the folder identity, filenames, versions, and file digests in authenticated settings on this Mac. It checks a file against that record before removing it. A matching filename alone does not authorize removal.
+
+Older backups without records, renamed files, and backups from other vaults remain under your control in Finder. They do not appear in the managed list. Turning off backups preserves the files. Changing folders leaves copies in the previous folder. A local save does not confirm an iCloud upload. Check upload progress in Finder.
 
 ## Recovery
 
@@ -51,6 +68,7 @@ Run these commands in a terminal. The destination folder must exist. Omit `--ver
 
 ```sh
 shisa backup enable --destination ~/Backups --verify-key
+shisa backup configure --interval-hours 24 --keep 14
 shisa backup status
 shisa backup now
 shisa backup list

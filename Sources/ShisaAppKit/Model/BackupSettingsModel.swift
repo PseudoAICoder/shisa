@@ -25,6 +25,7 @@ final class BackupSettingsModel {
     private(set) var status: BackupFolderStatus?
     private(set) var statusFailure: String?
     private(set) var actionFailure: String?
+    private(set) var skippedManualBackup = false
     private(set) var work: String?
     @ObservationIgnored private var reading: Task<Void, Never>?
     private let client: VaultClient
@@ -49,27 +50,40 @@ final class BackupSettingsModel {
         await task.value
     }
 
-    func clearActionFailure() { actionFailure = nil }
+    func clearActionFeedback() {
+        actionFailure = nil
+        skippedManualBackup = false
+    }
 
-    func enable(folder: URL, recoveryKey: String?) async -> Bool {
+    func enable(folder: URL, recoveryKey: String?, policy: BackupPolicy = .init()) async -> Bool {
         await perform("Making the first backup in this folder…") {
             let verification = try recoveryKey.map { try RecoveryKey.parse($0).publicKeys }
-            return .enable(destination: folder.path, verification: verification)
+            return .enable(destination: folder.path, verification: verification, policy: policy)
         }
     }
 
-    func saveNow() async { _ = await perform("Making a backup…") { .now } }
+    func configure(_ policy: BackupPolicy) async -> Bool {
+        await perform("Saving backup settings…") { .configure(policy: policy) }
+    }
+
+    func saveNow() async {
+        await perform("Checking for changes to back up…", reportsSkip: true) { .now }
+    }
 
     func disable() async { _ = await perform("Turning off backups…") { .disable } }
 
-    private func perform(_ label: String, action: @escaping @Sendable () throws -> BackupAction) async -> Bool {
+    @discardableResult
+    private func perform(_ label: String, reportsSkip: Bool = false,
+                         action: @escaping @Sendable () throws -> BackupAction) async -> Bool {
         guard !isWorking else { return false }
         work = label
-        actionFailure = nil
+        clearActionFeedback()
         defer { work = nil }
         await reading?.value
         do {
-            status = try await request(action)
+            let result = try await request(action)
+            status = result
+            skippedManualBackup = reportsSkip && result.report.skipped
             statusFailure = nil
             return true
         } catch {

@@ -67,11 +67,53 @@ import Testing
     @Test func verificationSendsOnlyThePublicKeys() async throws {
         let folder = URL(filePath: "/Volumes/Backup Disk/Shisa Backups", directoryHint: .isDirectory)
         let key = try RecoveryKey.generate()
-        let daemon = FakeDaemon { _ in .backup(BackupReport(destination: folder.path, encrypted: true)) }
+        let policy = BackupPolicy(intervalHours: 12, retentionCount: 7)
+        let daemon = FakeDaemon { _ in .backup(BackupReport(destination: folder.path, encrypted: true, policy: policy)) }
         let model = BackupSettingsModel(client: daemon.client())
 
-        #expect(await model.enable(folder: folder, recoveryKey: key.text))
-        #expect(daemon.requests == [.backup(.enable(destination: folder.path, verification: key.publicKeys))])
+        #expect(await model.enable(folder: folder, recoveryKey: key.text, policy: policy))
+        #expect(daemon.requests == [.backup(.enable(destination: folder.path, verification: key.publicKeys, policy: policy))])
+        #expect(model.status?.report.policy == policy)
+    }
+
+    @Test func aFailedPolicyChangeKeepsTheSavedPolicy() async {
+        let destination = "/Volumes/Backup Disk/Shisa Backups"
+        let original = BackupPolicy()
+        let selected = BackupPolicy(intervalHours: 48, retentionCount: 1)
+        let configure = ControlRequest.backup(.configure(policy: selected))
+        let daemon = FakeDaemon { request in
+            if request == configure { return .error(code: .failure, message: "Could not save backup settings.") }
+            return .backup(BackupReport(destination: destination, encrypted: true, policy: original))
+        }
+        let model = BackupSettingsModel(client: daemon.client())
+        await model.refresh()
+
+        #expect(!(await model.configure(selected)))
+        #expect(model.status?.report.policy == original)
+        #expect(model.actionFailure == "Could not save backup settings.")
+
+        daemon.change { state in
+            state.reply = { _ in .backup(BackupReport(destination: destination, encrypted: true, policy: selected)) }
+        }
+        #expect(await model.configure(selected))
+        #expect(model.status?.report.policy == selected)
+        #expect(model.actionFailure == nil)
+        #expect(daemon.requests == [.backup(.status), configure, configure])
+    }
+
+    @Test func aStatusRefreshKeepsTheManualSkipFeedback() async {
+        let destination = "/Volumes/Backup Disk/Shisa Backups"
+        let daemon = FakeDaemon { request in
+            .backup(BackupReport(destination: destination, encrypted: true, skipped: request == .backup(.now)))
+        }
+        let model = BackupSettingsModel(client: daemon.client())
+
+        await model.saveNow()
+        #expect(model.skippedManualBackup)
+        await model.refresh()
+        #expect(model.skippedManualBackup)
+        model.clearActionFeedback()
+        #expect(!model.skippedManualBackup)
     }
 
     @Test func anInvalidRecoveryKeyDoesNotEnableBackups() async {

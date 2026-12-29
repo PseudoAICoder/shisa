@@ -2,6 +2,27 @@ import Testing
 @testable import ShisaAppKit
 
 @Suite struct SettingsDialTests {
+    @Test @MainActor func accessibilityUsesTheSelectedUnitAfterAdjusting() {
+        let view = SettingsDial.DialView()
+        var value = 1
+        view.configure(title: "Backup interval", unit: .hours, value: value, defaultValue: 24, savedValue: nil,
+                       maximum: 48, revision: 0, animateRestore: false, enabled: true,
+                       begin: { 1 }, change: { value = $0 })
+
+        #expect(view.accessibilityValueDescription() == "1 hour")
+        #expect(view.accessibilityHelp() == "Default 24 hours.")
+        #expect(view.accessibilityPerformIncrement())
+        #expect(value == 2)
+        #expect(view.accessibilityValueDescription() == "2 hours")
+
+        view.configure(title: "Backups to keep", unit: .backups, value: 14, defaultValue: 14, savedValue: 1,
+                       maximum: 30, revision: 2, animateRestore: false, enabled: true,
+                       begin: { 3 }, change: { _ in })
+
+        #expect(view.accessibilityValueDescription() == "14 backups")
+        #expect(view.accessibilityHelp() == "Default 14 backups. Saved value 1 backup.")
+    }
+
     @Test func restoringUsesTheDisplayedPositionAndBoundsLargeJumps() {
         let small = DialSettle.restoring(from: 58.5, to: 60)
         #expect(small.offset(at: 0) == -1.5)

@@ -129,8 +129,8 @@ struct VaultSettingsView: View {
                             .foregroundStyle(.secondary)
                     }
                 }
-                SettingsDial(title: "\(title) in seconds", seconds: setting.seconds(text.wrappedValue) ?? 1,
-                             defaultSeconds: defaultSeconds, savedSeconds: savedSeconds,
+                SettingsDial(title: title, unit: .seconds, value: setting.seconds(text.wrappedValue) ?? 1,
+                             defaultValue: defaultSeconds, savedValue: savedSeconds,
                              maximum: setting.maximum, revision: model.dialRevision,
                              animateRestore: model.animateDialRestore, begin: model.stopDials) { seconds in
                     model.durations[setting] = String(seconds)

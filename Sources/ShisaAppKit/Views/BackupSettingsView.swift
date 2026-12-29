@@ -1,4 +1,5 @@
 import AppKit
+import ShisaCore
 import SwiftUI
 
 struct BackupSettingsView: View {
@@ -8,6 +9,7 @@ struct BackupSettingsView: View {
     @State private var showsDialog = false
     @State private var isEditing = false
     @State private var confirmsTurnOff = false
+    @State private var policyDraft: BackupPolicy?
 
     var body: some View {
         Section("Backup") {
@@ -15,7 +17,7 @@ struct BackupSettingsView: View {
                 let enabled = status.folder != nil
                 LabeledContent {
                     Button(enabled ? "Manage backup…" : "Turn on backup") {
-                        model.clearActionFailure()
+                        model.clearActionFeedback()
                         showsDialog = true
                     }
                 } label: {
@@ -30,14 +32,22 @@ struct BackupSettingsView: View {
                 BackupFeedback(model: model)
             }
         }
-        .sheet(isPresented: $showsDialog, onDismiss: { isEditing = false; model.clearActionFailure() }) {
+        .sheet(isPresented: $showsDialog, onDismiss: {
+            isEditing = false
+            policyDraft = nil
+            model.clearActionFeedback()
+        }) {
             VStack(alignment: .leading, spacing: 14) {
                 if let status = model.status, let folder = status.folder, !isEditing {
                     Text("Manage backup").font(.title2.bold())
-                    statusRows(status, folder: folder)
-                    BackupFeedback(model: model)
-                    Divider()
-                    BackupRecoveryInstructions()
+                    BackupSheetContent {
+                        statusRows(status, folder: folder)
+                        BackupFeedback(model: model)
+                        Divider()
+                        policyEditor(savedPolicy: status.report.policy)
+                        Divider()
+                        BackupRecoveryInstructions()
+                    }
                     HStack {
                         Spacer()
                         Button("Done") { showsDialog = false }
@@ -46,9 +56,12 @@ struct BackupSettingsView: View {
                     }
                 } else {
                     Text(isEditing ? "Change backup folder" : "Set up backup").font(.title2.bold())
-                    BackupSetupView(model: model, platform: platform, folder: model.status?.folder,
-                                    cancelTitle: "Cancel", cancel: closeEditor, saved: closeEditor)
-                    BackupFeedback(model: model)
+                    BackupSheetContent {
+                        BackupSetupView(model: model, platform: platform, folder: model.status?.folder,
+                                        initialPolicy: model.status?.report.policy ?? .init(),
+                                        cancelTitle: "Cancel", cancel: closeEditor, saved: closeEditor)
+                        BackupFeedback(model: model)
+                    }
                 }
             }
             .padding(24)
@@ -100,7 +113,7 @@ struct BackupSettingsView: View {
         }
         HStack {
             Button("Change Folder…") {
-                model.clearActionFailure()
+                model.clearActionFeedback()
                 isEditing = true
             }
             Spacer()
@@ -120,9 +133,50 @@ struct BackupSettingsView: View {
         .disabled(model.isWorking)
     }
 
+    private func policyEditor(savedPolicy: BackupPolicy) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            BackupPolicyControls(policy: Binding(
+                get: { policyDraft ?? savedPolicy },
+                set: { policyDraft = $0 }
+            ), savedPolicy: savedPolicy)
+            if let policyDraft, policyDraft.retentionCount < savedPolicy.retentionCount {
+                Text("If you approve this change, Shisa removes the oldest backups it manages in this folder until the count is within the new limit.")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            HStack {
+                Spacer()
+                Button("Save Backup Settings") {
+                    guard let policyDraft else { return }
+                    Task {
+                        if await model.configure(policyDraft) { self.policyDraft = nil }
+                    }
+                }
+                .disabled(policyDraft == nil || policyDraft == savedPolicy)
+            }
+        }
+        .disabled(model.isWorking)
+    }
+
     private func closeEditor() {
-        model.clearActionFailure()
+        model.clearActionFeedback()
         if isEditing { isEditing = false } else { showsDialog = false }
+    }
+}
+
+private struct BackupSheetContent<Content: View>: View {
+    @State private var contentHeight: CGFloat = 360
+    @ViewBuilder let content: () -> Content
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 10, content: content)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.vertical, 3)
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { contentHeight = $0 }
+        }
+        .frame(height: min(contentHeight, 360))
     }
 }
 
@@ -158,7 +212,9 @@ private struct BackupSetupView: View {
     let cancelTitle: String
     let cancel: () -> Void
     let saved: () -> Void
+    let initialPolicy: BackupPolicy
 
+    @State private var policy: BackupPolicy
     @State private var folder: URL?
     @State private var cloudSuggestion: BackupCloudSuggestion?
     private enum Destination { case suggested, browseCloud, local }
@@ -168,7 +224,8 @@ private struct BackupSetupView: View {
     @State private var verifiesRecoveryKey = false
     @State private var isChoosingFolder = false
 
-    init(model: BackupSettingsModel, platform: any AppPlatform, folder: URL?, offersKeyCheck: Bool = true, cancelTitle: String,
+    init(model: BackupSettingsModel, platform: any AppPlatform, folder: URL?,
+         initialPolicy: BackupPolicy = .init(), offersKeyCheck: Bool = true, cancelTitle: String,
          cancel: @escaping () -> Void, saved: @escaping () -> Void) {
         self.model = model
         self.platform = platform
@@ -177,6 +234,8 @@ private struct BackupSetupView: View {
         self.cancelTitle = cancelTitle
         self.cancel = cancel
         self.saved = saved
+        self.initialPolicy = initialPolicy
+        _policy = State(initialValue: initialPolicy)
         _folder = State(initialValue: folder)
     }
 
@@ -228,10 +287,13 @@ private struct BackupSetupView: View {
                     }
                 }
             }
+            if !isEditing {
+                BackupPolicyControls(policy: $policy, savedPolicy: nil)
+            }
             HStack {
                 Spacer()
                 Button(cancelTitle) {
-                    model.clearActionFailure()
+                    model.clearActionFeedback()
                     cancel()
                 }
                 .keyboardShortcut(offersKeyCheck ? .cancelAction : nil)
@@ -255,7 +317,7 @@ private struct BackupSetupView: View {
     }
 
     private func select(_ choice: Destination) {
-        model.clearActionFailure()
+        model.clearActionFeedback()
         folderError = nil
         let start: URL?
         switch choice {
@@ -279,7 +341,7 @@ private struct BackupSetupView: View {
         Task {
             defer { isChoosingFolder = false }
             if let selected = await platform.chooseBackupFolder(startingAt: start) {
-                model.clearActionFailure()
+                model.clearActionFeedback()
                 if choice == .browseCloud && !platform.isInICloudDrive(selected) {
                     folderError = "Shisa can’t confirm that this folder syncs with iCloud Drive. Choose another folder or use the regular folder picker."
                     return
@@ -307,9 +369,55 @@ private struct BackupSetupView: View {
             }
         }
         let secret = verifiesRecoveryKey ? recoveryKey : nil
+        let selectedPolicy = isEditing ? initialPolicy : policy
         recoveryKey = ""
         Task {
-            if await model.enable(folder: folder, recoveryKey: secret) { saved() }
+            if await model.enable(folder: folder, recoveryKey: secret, policy: selectedPolicy) { saved() }
+        }
+    }
+}
+
+private struct BackupPolicyControls: View {
+    @Binding var policy: BackupPolicy
+    let savedPolicy: BackupPolicy?
+    @State private var dialRevision: UInt = 0
+
+    private let defaults = BackupPolicy()
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            dial("Backup interval", unit: .hours, value: policy.intervalHours, defaultValue: defaults.intervalHours,
+                 savedValue: savedPolicy?.intervalHours, maximum: BackupPolicy.intervalHoursRange.upperBound) { interval in
+                policy = BackupPolicy(intervalHours: interval, retentionCount: policy.retentionCount)
+            }
+            dial("Backups to keep", unit: .backups, value: policy.retentionCount, defaultValue: defaults.retentionCount,
+                 savedValue: savedPolicy?.retentionCount, maximum: BackupPolicy.retentionCountRange.upperBound) { count in
+                policy = BackupPolicy(intervalHours: policy.intervalHours, retentionCount: count)
+            }
+            Text("Shisa skips a backup when this vault version is already in the folder, even when you click Back Up Now.")
+                .font(.callout)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    private func dial(_ title: String, unit: SettingsDial.Unit, value: Int, defaultValue: Int,
+                      savedValue: Int?, maximum: Int, change: @escaping (Int) -> Void) -> some View {
+        HStack {
+            Text(title).accessibilityHidden(true)
+            Spacer()
+            Text(unit.description(value))
+                .monospacedDigit()
+                .foregroundStyle(.secondary)
+                .accessibilityHidden(true)
+            SettingsDial(title: title, unit: unit, value: value, defaultValue: defaultValue, savedValue: savedValue,
+                         maximum: maximum, revision: dialRevision, animateRestore: false, begin: {
+                             dialRevision &+= 1
+                             return dialRevision
+                         }, change: change)
+                .frame(width: 120, height: 28)
+                .help(savedValue == nil ? "Drag left or right. Green shows the default."
+                                        : "Drag left or right. Green shows the default. Yellow shows the saved value.")
         }
     }
 }
@@ -321,6 +429,11 @@ private struct BackupFeedback: View {
         if let work = model.work { BackupProgress(text: work) }
         if let failure = model.actionFailure ?? model.status?.report.failure {
             Text(failure).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        }
+        if model.skippedManualBackup {
+            Text("This vault version is already in the backup folder.")
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
         }
         if let failure = model.statusFailure {
             Text(failure).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
@@ -346,7 +459,9 @@ private struct BackupPathText: View {
 
     var body: some View {
         Text((folder.path as NSString).abbreviatingWithTildeInPath)
-            .multilineTextAlignment(.trailing)
+            .lineLimit(1)
+            .truncationMode(.middle)
+            .help(folder.path)
             .textSelection(.enabled)
     }
 }

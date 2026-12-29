@@ -2,10 +2,24 @@ import AppKit
 import SwiftUI
 
 struct SettingsDial: NSViewRepresentable {
+    enum Unit {
+        case seconds, hours, backups
+
+        func description(_ value: Int) -> String {
+            let name = switch self {
+            case .seconds: value == 1 ? "second" : "seconds"
+            case .hours: value == 1 ? "hour" : "hours"
+            case .backups: value == 1 ? "backup" : "backups"
+            }
+            return "\(value.formatted()) \(name)"
+        }
+    }
+
     let title: String
-    let seconds: Int
-    let defaultSeconds: Int
-    let savedSeconds: Int
+    let unit: Unit
+    let value: Int
+    let defaultValue: Int
+    let savedValue: Int?
     let maximum: Int
     let revision: UInt
     let animateRestore: Bool
@@ -18,7 +32,7 @@ struct SettingsDial: NSViewRepresentable {
     }
 
     func updateNSView(_ view: DialView, context: Context) {
-        view.configure(title: title, seconds: seconds, defaultSeconds: defaultSeconds, savedSeconds: savedSeconds,
+        view.configure(title: title, unit: unit, value: value, defaultValue: defaultValue, savedValue: savedValue,
                        maximum: maximum, revision: revision, animateRestore: animateRestore,
                        enabled: enabled, begin: begin, change: change)
     }
@@ -29,9 +43,10 @@ struct SettingsDial: NSViewRepresentable {
 
     final class DialView: NSView {
         private var motion = SettingsDialMotion()
-        private var seconds = 1
-        private var defaultSeconds = 1
-        private var savedSeconds = 1
+        private var value = 1
+        private var unit: Unit = .seconds
+        private var defaultValue = 1
+        private var savedValue: Int?
         private var maximum = 1
         private var revision: UInt = 0
         private var enabled = false
@@ -50,17 +65,18 @@ struct SettingsDial: NSViewRepresentable {
         override var acceptsFirstResponder: Bool { enabled }
         override var focusRingMaskBounds: NSRect { bounds.insetBy(dx: 1, dy: 2) }
 
-        func configure(title: String, seconds: Int, defaultSeconds: Int, savedSeconds: Int,
+        func configure(title: String, unit: Unit, value: Int, defaultValue: Int, savedValue: Int?,
                        maximum: Int, revision: UInt, animateRestore: Bool, enabled: Bool,
                        begin: @escaping () -> UInt, change: @escaping (Int) -> Void) {
             let restoring = animateRestore && revision != self.revision && self.enabled && enabled
-            let displayed = Double(self.seconds) + offset
-            if revision != self.revision || seconds != self.seconds || !enabled { stop() }
+            let displayed = Double(self.value) + offset
+            if revision != self.revision || value != self.value || !enabled { stop() }
             let cursorChanged = self.enabled != enabled
             self.revision = revision
-            self.seconds = seconds
-            self.defaultSeconds = defaultSeconds
-            self.savedSeconds = savedSeconds
+            self.value = value
+            self.unit = unit
+            self.defaultValue = defaultValue
+            self.savedValue = savedValue
             self.maximum = maximum
             self.enabled = enabled
             self.begin = begin
@@ -70,12 +86,15 @@ struct SettingsDial: NSViewRepresentable {
             setAccessibilityElement(true)
             setAccessibilityRole(.slider)
             setAccessibilityLabel(title + " dial")
-            setAccessibilityHelp("Default \(defaultSeconds) seconds. Saved value \(savedSeconds) seconds.")
-            setAccessibilityValue(seconds)
+            let defaultHelp = "Default \(unit.description(defaultValue))."
+            let savedHelp = savedValue.map { " Saved value \(unit.description($0))." } ?? ""
+            setAccessibilityHelp(defaultHelp + savedHelp)
+            setAccessibilityValue(value)
+            setAccessibilityValueDescription(unit.description(value))
             setAccessibilityMinValue(1)
             setAccessibilityMaxValue(maximum)
             setAccessibilityEnabled(enabled)
-            if restoring { settle(.restoring(from: displayed, to: seconds)) }
+            if restoring { settle(.restoring(from: displayed, to: value)) }
             needsDisplay = true
         }
 
@@ -115,7 +134,7 @@ struct SettingsDial: NSViewRepresentable {
 
         override func mouseDragged(with event: NSEvent) {
             guard dragging else { return }
-            let next = motion.drag(event.deltaX, at: event.timestamp, seconds: seconds, maximum: maximum)
+            let next = motion.drag(event.deltaX, at: event.timestamp, seconds: value, maximum: maximum)
             update(next)
         }
 
@@ -168,7 +187,7 @@ struct SettingsDial: NSViewRepresentable {
                 super.scrollWheel(with: event)
                 return
             }
-            let pushingPastLimit = (delta > 0 && seconds == 1) || (delta < 0 && seconds == maximum)
+            let pushingPastLimit = (delta > 0 && value == 1) || (delta < 0 && value == maximum)
             if settling != nil && pushingPastLimit && !event.phase.contains(.began) { return }
             if momentum {
                 guard trackingScroll else { return }
@@ -177,7 +196,7 @@ struct SettingsDial: NSViewRepresentable {
                 trackingScroll = true
             }
 
-            let next = motion.scroll(-delta, at: event.timestamp, seconds: seconds, maximum: maximum)
+            let next = motion.scroll(-delta, at: event.timestamp, seconds: value, maximum: maximum)
             update(next)
             scrollEnd?.invalidate()
             scrollEnd = nil
@@ -195,8 +214,8 @@ struct SettingsDial: NSViewRepresentable {
 
         override func keyDown(with event: NSEvent) {
             switch event.specialKey {
-            case .leftArrow: adjust(increasing: false)
-            case .rightArrow: adjust(increasing: true)
+            case .leftArrow, .downArrow: adjust(increasing: false)
+            case .rightArrow, .upArrow: adjust(increasing: true)
             default:
                 if event.charactersIgnoringModifiers == "\u{1b}" { cancelOperation(nil) }
                 else { super.keyDown(with: event) }
@@ -239,8 +258,8 @@ struct SettingsDial: NSViewRepresentable {
                 guard abs(angle) < .pi / 2 else { continue }
                 let depth = cos(angle)
                 let x = frame.midX + radius * sin(angle)
-                let value = seconds + delta
-                let inRange = (1...maximum).contains(value)
+                let tick = value + delta
+                let inRange = (1...maximum).contains(tick)
                 let opacity = (enabled ? 0.78 : 0.20) * depth * depth * depth
                 if !inRange {
                     let diameter = 1.2 + 0.55 * depth
@@ -250,12 +269,12 @@ struct SettingsDial: NSViewRepresentable {
                     continue
                 }
                 NSColor.labelColor.withAlphaComponent(opacity).setStroke()
-                let height = (value.isMultiple(of: 5) ? 13.0 : 7.0) * (0.45 + 0.55 * depth)
+                let height = (tick.isMultiple(of: 5) ? 13.0 : 7.0) * (0.45 + 0.55 * depth)
                 drawLine(x: x, y: frame.midY - height / 2, height: height, width: 0.5 + 0.6 * depth)
             }
 
-            func marker(_ value: Int, color: NSColor, y: CGFloat) {
-                let angle = (CGFloat(value - seconds) - offset) * step
+            func marker(_ mark: Int, color: NSColor, y: CGFloat) {
+                let angle = (CGFloat(mark - value) - offset) * step
                 let position = sin(min(max(angle, -.pi / 2), .pi / 2))
                 let inset = min(3, radius)
                 let x = frame.midX + min(max(radius * position, inset - radius), radius - inset)
@@ -263,8 +282,8 @@ struct SettingsDial: NSViewRepresentable {
                 color.withAlphaComponent(enabled ? opacity : opacity * 0.3).setFill()
                 NSBezierPath(roundedRect: NSRect(x: x - 1.5, y: y, width: 3, height: 6), xRadius: 1, yRadius: 1).fill()
             }
-            marker(defaultSeconds, color: .systemGreen, y: frame.maxY - 7)
-            marker(savedSeconds, color: .systemYellow, y: frame.minY + 1)
+            marker(defaultValue, color: .systemGreen, y: frame.maxY - 7)
+            if let savedValue { marker(savedValue, color: .systemYellow, y: frame.minY + 1) }
             (enabled ? NSColor.controlAccentColor : NSColor.tertiaryLabelColor).setStroke()
             drawLine(x: frame.midX, y: frame.minY + 7, height: frame.height - 14, width: 2)
             NSGraphicsContext.restoreGraphicsState()
@@ -290,8 +309,8 @@ struct SettingsDial: NSViewRepresentable {
         private func adjust(increasing: Bool) -> Bool {
             guard enabled else { return false }
             startInput()
-            if increasing && seconds < maximum { update(seconds + 1) }
-            if !increasing && seconds > 1 { update(seconds - 1) }
+            if increasing && value < maximum { update(value + 1) }
+            if !increasing && value > 1 { update(value - 1) }
             return true
         }
 
@@ -309,7 +328,7 @@ struct SettingsDial: NSViewRepresentable {
                 if elapsed >= DialSettle.duration { stop() }
                 return
             }
-            let next = motion.coast(for: now - lastFrame, seconds: seconds, maximum: maximum)
+            let next = motion.coast(for: now - lastFrame, seconds: value, maximum: maximum)
             lastFrame = now
             update(next)
             if !motion.isCoasting { settle() }
@@ -317,9 +336,10 @@ struct SettingsDial: NSViewRepresentable {
 
         private func update(_ value: Int) {
             needsDisplay = true
-            guard seconds != value else { return }
-            seconds = value
+            guard self.value != value else { return }
+            self.value = value
             setAccessibilityValue(value)
+            setAccessibilityValueDescription(unit.description(value))
             NSAccessibility.post(element: self, notification: .valueChanged)
             change(value)
         }
