@@ -36,7 +36,8 @@ import Testing
         #expect(try FileManager.default.contentsOfDirectory(atPath: folder.path).count == 2)
     }
 
-    @Test func encryptedBackupAndMissingFolder() throws {
+    @Test(arguments: [false, true])
+    func encryptedBackupAndMissingFolder(verifyKey: Bool) throws {
         let vault = try VaultFixture()
         _ = try vault.store().protect(vault.target)
         let folder = vault.home.url.appending(path: "Backups")
@@ -47,10 +48,14 @@ import Testing
             try backups.perform(.enable(destination: folder.path, verification: wrong.publicKeys))
         }
         #expect(try FileManager.default.contentsOfDirectory(atPath: folder.path).isEmpty)
-        let report = try backups.perform(.enable(destination: folder.path, verification: vault.keys.recovery.publicKeys))
+        let report = try backups.perform(.enable(destination: folder.path, verification: verifyKey ? vault.keys.recovery.publicKeys : nil))
         let file = URL(filePath: try #require(report.files.first))
         let bytes = try Data(contentsOf: file)
+        #expect(BackupEncryption.isArchive(bytes))
         #expect(bytes.range(of: Data("credentials".utf8)) == nil)
+        #expect(throws: BackupEncryptionError.authenticationFailed) {
+            try BackupEncryption.open(bytes, recovery: wrong)
+        }
         let recovered = vault.home.url.appending(path: "restored.sqlite")
         try BackupEncryption.open(bytes, recovery: vault.keys.recovery).write(to: recovered)
         #expect(try VaultRecoveryReader.read(at: recovered).count == 1)
@@ -105,7 +110,14 @@ import Testing
         object["mac"] = Data(repeating: 0, count: 32).base64EncodedString()
         try JSONSerialization.data(withJSONObject: object).write(to: url)
         #expect(throws: BackupFailure.settings) { try backups.perform(.now) }
+        #expect(try backups.perform(.status).failure == BackupFailure.settings.rawValue)
         #expect(try FileManager.default.contentsOfDirectory(atPath: folder.path).count == 1)
+        _ = try backups.perform(.enable(destination: folder.path, verification: nil, policy: .init(retentionCount: 1)))
+        #expect(try backups.perform(.status).failure == nil)
+        #expect(try FileManager.default.contentsOfDirectory(atPath: folder.path).count == 2)
+        try Data("unreadable".utf8).write(to: url)
+        _ = try backups.perform(.disable)
+        #expect(try backups.perform(.status) == BackupReport())
     }
 
     @Test func defaultPolicyAndPersistedScheduleSkipIdenticalVersions() throws {
@@ -217,5 +229,71 @@ import Testing
         #expect(!replacement.skipped)
         #expect(try Data(contentsOf: path) == userFile)
         #expect(try backups.perform(.list).files == replacement.files)
+    }
+
+    @Test func interruptedPublicationIsReconciledBeforeSavingAgain() throws {
+        let vault = try VaultFixture()
+        let folder = vault.home.url.appending(path: "Backups")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+        let backups = VaultBackups(database: vault.database, paths: vault.paths)
+        _ = try backups.perform(.enable(destination: folder.path, verification: nil))
+        let settings = vault.paths.supportDirectory.appending(path: "backups.json")
+        let pending = vault.paths.supportDirectory.appending(path: "backups.pending")
+        let initial = try Data(contentsOf: settings)
+        _ = try vault.store().protect(vault.target)
+        let saved = try backups.perform(.now)
+        try FileManager.default.moveItem(at: settings, to: pending)
+        try initial.write(to: settings)
+        let resumed = VaultBackups(database: vault.database, paths: vault.paths)
+        let result = try resumed.perform(.now)
+        #expect(result.skipped)
+        #expect(result.files == saved.files)
+        #expect(!FileManager.default.fileExists(atPath: pending.path))
+        #expect(try FileManager.default.contentsOfDirectory(atPath: folder.path).count == 2)
+        try FileManager.default.moveItem(at: settings, to: pending)
+        try initial.write(to: settings)
+        try FileManager.default.removeItem(atPath: #require(saved.files.first))
+        #expect(try !resumed.perform(.now).skipped)
+        #expect(try resumed.perform(.list).files.count == 2)
+    }
+
+    @Test func replacedMiddleCopyDoesNotDisplaceAnIntactBackup() throws {
+        let vault = try VaultFixture()
+        let folder = vault.home.url.appending(path: "Backups")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+        let backups = VaultBackups(database: vault.database, paths: vault.paths)
+        let first = try backups.perform(.enable(destination: folder.path, verification: nil))
+        _ = try vault.store().protect(vault.target)
+        let middle = try backups.perform(.now)
+        _ = try vault.database.setUnlockTogether(true, group: "other")
+        let latest = try backups.perform(.now)
+        let replaced = URL(filePath: try #require(middle.files.first))
+        try Data("replacement".utf8).write(to: replaced)
+        _ = try backups.perform(.configure(policy: .init(retentionCount: 2)))
+        #expect(try backups.perform(.list).files == latest.files + first.files)
+        #expect(try Data(contentsOf: replaced) == Data("replacement".utf8))
+    }
+
+    @Test func approvedPolicySurvivesFailedCleanupAndNextScheduledSave() throws {
+        let vault = try VaultFixture()
+        let folder = vault.home.url.appending(path: "Backups")
+        let moved = vault.home.url.appending(path: "Offline")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+        let backups = VaultBackups(database: vault.database, paths: vault.paths)
+        _ = try backups.perform(.enable(destination: folder.path, verification: nil))
+        _ = try vault.store().protect(vault.target)
+        _ = try backups.perform(.now)
+        try FileManager.default.moveItem(at: folder, to: moved)
+        let policy = BackupPolicy(intervalHours: 1, retentionCount: 1)
+        let changed = try backups.perform(.configure(policy: policy))
+        #expect(changed.failure != nil)
+        let resumed = VaultBackups(database: vault.database, paths: vault.paths)
+        #expect(try resumed.perform(.status).policy == policy)
+        #expect(try FileManager.default.contentsOfDirectory(atPath: moved.path).count == 2)
+        try FileManager.default.moveItem(at: moved, to: folder)
+        _ = try vault.database.setUnlockTogether(true, group: "after")
+        resumed.tick(now: Date().addingTimeInterval(3601))
+        #expect(try resumed.perform(.list).files.count == 1)
+        #expect(try resumed.perform(.now).skipped)
     }
 }

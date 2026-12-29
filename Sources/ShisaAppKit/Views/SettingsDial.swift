@@ -21,9 +21,7 @@ struct SettingsDial: NSViewRepresentable {
     let defaultValue: Int
     let savedValue: Int?
     let maximum: Int
-    let revision: UInt
-    let animateRestore: Bool
-    let begin: () -> UInt
+    let group: SettingsDialGroup
     let change: (Int) -> Void
     @Environment(\.isEnabled) private var enabled
 
@@ -33,8 +31,8 @@ struct SettingsDial: NSViewRepresentable {
 
     func updateNSView(_ view: DialView, context: Context) {
         view.configure(title: title, unit: unit, value: value, defaultValue: defaultValue, savedValue: savedValue,
-                       maximum: maximum, revision: revision, animateRestore: animateRestore,
-                       enabled: enabled, begin: begin, change: change)
+                       maximum: maximum, revision: group.revision, animateRestore: group.animateRestore,
+                       enabled: enabled, begin: group.stop, change: change)
     }
 
     static func dismantleNSView(_ view: DialView, coordinator: ()) {
@@ -68,7 +66,7 @@ struct SettingsDial: NSViewRepresentable {
         func configure(title: String, unit: Unit, value: Int, defaultValue: Int, savedValue: Int?,
                        maximum: Int, revision: UInt, animateRestore: Bool, enabled: Bool,
                        begin: @escaping () -> UInt, change: @escaping (Int) -> Void) {
-            let restoring = animateRestore && revision != self.revision && self.enabled && enabled
+            let restoring = animateRestore && revision != self.revision && value != self.value && self.enabled && enabled
             let displayed = Double(self.value) + offset
             if revision != self.revision || value != self.value || !enabled { stop() }
             let cursorChanged = self.enabled != enabled

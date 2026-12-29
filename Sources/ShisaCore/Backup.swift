@@ -26,16 +26,14 @@ public enum BackupAction: Codable, Equatable, Sendable {
 
 public struct BackupReport: Codable, Equatable, Sendable {
     public let destination: String?
-    public let encrypted: Bool
     public let files: [String]
     public let failure: String?
     public let policy: BackupPolicy
     public let skipped: Bool
 
-    public init(destination: String? = nil, encrypted: Bool = false, files: [String] = [], failure: String? = nil,
+    public init(destination: String? = nil, files: [String] = [], failure: String? = nil,
                 policy: BackupPolicy = .init(), skipped: Bool = false) {
         self.destination = destination
-        self.encrypted = encrypted
         self.files = files
         self.failure = failure
         self.policy = policy

@@ -49,10 +49,23 @@ struct BackupSettingsView: View {
                         BackupRecoveryInstructions()
                     }
                     HStack {
+                        turnOffButton
                         Spacer()
-                        Button("Done") { showsDialog = false }
-                            .keyboardShortcut(.defaultAction)
-                            .disabled(model.isWorking)
+                        let changes = policyDraft.flatMap { $0 == status.report.policy ? nil : $0 }
+                        Button(changes == nil ? "Done" : "Save") {
+                            guard let changes else {
+                                showsDialog = false
+                                return
+                            }
+                            Task {
+                                if await model.configure(changes) {
+                                    policyDraft = nil
+                                    if model.status?.report.failure == nil { showsDialog = false }
+                                }
+                            }
+                        }
+                        .keyboardShortcut(.defaultAction)
+                        .disabled(model.isWorking)
                     }
                 } else {
                     Text(isEditing ? "Change backup folder" : "Set up backup").font(.title2.bold())
@@ -80,82 +93,77 @@ struct BackupSettingsView: View {
 
     @ViewBuilder private func statusRows(_ status: BackupFolderStatus, folder: URL) -> some View {
         let usesICloudDrive = status.upload != nil || platform.isInICloudDrive(folder)
-        LabeledContent("Destination") { BackupPathText(folder: folder) }
-        LabeledContent("Protection", value: "Entire backup encrypted")
-        LabeledContent("Newest backup in this folder") {
-            VStack(alignment: .trailing, spacing: 4) {
-                if let date = status.newestDate {
-                    Text(date.formatted(date: .abbreviated, time: .shortened))
-                } else {
-                    Text(status.newest == nil ? "No backup found" : "Date unavailable")
+        BackupPanel {
+            HStack {
+                Text("Destination")
+                Spacer()
+                BackupPathText(folder: folder)
+            }
+            HStack {
+                Button("Show in Finder") { platform.open(folder) }
+                Spacer()
+                Button("Change Folder…") {
+                    model.clearActionFeedback()
+                    isEditing = true
                 }
-                if usesICloudDrive, let newest = status.newest {
+                .disabled(model.isWorking)
+            }
+        }
+        BackupPanel {
+            HStack {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Newest backup in this folder")
+                    Group {
+                        if let date = status.newestDate {
+                            Text(date.formatted(date: .abbreviated, time: .shortened))
+                        } else {
+                            Text(status.newest == nil ? "No backup found" : "Date unavailable")
+                        }
+                    }
+                    .foregroundStyle(.secondary)
+                }
+                Spacer()
+                Button("Back Up Now") { Task { await model.saveNow() } }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(model.isWorking)
+            }
+            if usesICloudDrive {
+                Text(status.upload?.rawValue ?? "This date is for the copy on this Mac. Check the upload status in Finder.")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                if let newest = status.newest {
                     Button("Check Upload in Finder") { platform.reveal(newest) }
                 }
             }
-        }
-        if usesICloudDrive {
-            Text(status.upload?.rawValue ?? "This date is for the copy on this Mac. Check the upload status in Finder.")
-                .font(.callout)
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
         }
         Text("Keep the vault recovery key separate from the backups. You need it to restore your files.")
             .font(.callout)
             .foregroundStyle(.secondary)
             .fixedSize(horizontal: false, vertical: true)
-        HStack {
-            Button("Show in Finder") { platform.open(folder) }
-            Spacer()
-            Button("Back Up Now") { Task { await model.saveNow() } }
-                .buttonStyle(.borderedProminent)
-                .disabled(model.isWorking)
-        }
-        HStack {
-            Button("Change Folder…") {
-                model.clearActionFeedback()
-                isEditing = true
-            }
-            Spacer()
-            Button("Turn Off Backups…") { confirmsTurnOff = true }
-                .confirmationDialog("Turn off vault backups?", isPresented: $confirmsTurnOff, titleVisibility: .visible) {
-                    Button("Turn Off Backups", role: .destructive) {
-                        Task {
-                            await model.disable()
-                            if model.status?.folder == nil { showsDialog = false }
-                        }
+    }
+
+    private var turnOffButton: some View {
+        Button("Turn Off Backups…") { confirmsTurnOff = true }
+            .confirmationDialog("Turn off vault backups?", isPresented: $confirmsTurnOff, titleVisibility: .visible) {
+                Button("Turn Off Backups", role: .destructive) {
+                    Task {
+                        await model.disable()
+                        if model.status?.folder == nil { showsDialog = false }
                     }
-                    Button("Cancel", role: .cancel) {}
-                } message: {
-                    Text("Shisa keeps existing backup files.")
                 }
-        }
-        .disabled(model.isWorking)
+                Button("Cancel", role: .cancel) {}
+            } message: {
+                Text("Shisa keeps existing backup files.")
+            }
+            .disabled(model.isWorking)
     }
 
     private func policyEditor(savedPolicy: BackupPolicy) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            BackupPolicyControls(policy: Binding(
-                get: { policyDraft ?? savedPolicy },
-                set: { policyDraft = $0 }
-            ), savedPolicy: savedPolicy)
-            if let policyDraft, policyDraft.retentionCount < savedPolicy.retentionCount {
-                Text("If you approve this change, Shisa removes the oldest backups it manages in this folder until the count is within the new limit.")
-                    .font(.callout)
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            HStack {
-                Spacer()
-                Button("Save Backup Settings") {
-                    guard let policyDraft else { return }
-                    Task {
-                        if await model.configure(policyDraft) { self.policyDraft = nil }
-                    }
-                }
-                .disabled(policyDraft == nil || policyDraft == savedPolicy)
-            }
-        }
+        BackupPolicyControls(policy: Binding(
+            get: { policyDraft ?? savedPolicy },
+            set: { policyDraft = $0 == savedPolicy ? nil : $0 }
+        ), savedPolicy: savedPolicy)
         .disabled(model.isWorking)
     }
 
@@ -165,7 +173,19 @@ struct BackupSettingsView: View {
     }
 }
 
+private struct BackupPanel<Content: View>: View {
+    @ViewBuilder let content: () -> Content
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10, content: content)
+            .frame(maxWidth: .infinity, minHeight: 24, alignment: .leading)
+            .padding(12)
+            .background(.quaternary.opacity(0.5), in: .rect(cornerRadius: 8))
+    }
+}
+
 private struct BackupSheetContent<Content: View>: View {
+    private let focusInset: CGFloat = 6
     @State private var contentHeight: CGFloat = 360
     @ViewBuilder let content: () -> Content
 
@@ -175,8 +195,10 @@ private struct BackupSheetContent<Content: View>: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.vertical, 3)
                 .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { contentHeight = $0 }
+                .padding(focusInset)
         }
-        .frame(height: min(contentHeight, 360))
+        .frame(height: min(contentHeight, 360) + 2 * focusInset)
+        .padding(-focusInset)
     }
 }
 
@@ -243,7 +265,7 @@ private struct BackupSetupView: View {
         Group {
             Text("Shisa encrypts the entire backup. Keep your vault recovery key in a separate place. You need it to restore your files.")
                 .fixedSize(horizontal: false, vertical: true)
-            setupPanel {
+            BackupPanel {
                 HStack {
                     if let folder {
                         let path = cloudSuggestion?.displayPath ?? (folder.path as NSString).abbreviatingWithTildeInPath
@@ -274,7 +296,7 @@ private struct BackupSetupView: View {
                 }
             }
             if offersKeyCheck {
-                setupPanel {
+                BackupPanel {
                     Toggle("Check that my recovery key matches this vault", isOn: $verifiesRecoveryKey)
                         .onChange(of: verifiesRecoveryKey) { _, verifies in
                             if !verifies { recoveryKey = "" }
@@ -307,13 +329,6 @@ private struct BackupSetupView: View {
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             if destination != .local && folder == nil && !isChoosingFolder { select(destination) }
         }
-    }
-
-    private func setupPanel(@ViewBuilder content: () -> some View) -> some View {
-        VStack(alignment: .leading, spacing: 10, content: content)
-            .frame(maxWidth: .infinity, minHeight: 24, alignment: .leading)
-            .padding(12)
-            .background(.quaternary.opacity(0.5), in: .rect(cornerRadius: 8))
     }
 
     private func select(_ choice: Destination) {
@@ -380,7 +395,7 @@ private struct BackupSetupView: View {
 private struct BackupPolicyControls: View {
     @Binding var policy: BackupPolicy
     let savedPolicy: BackupPolicy?
-    @State private var dialRevision: UInt = 0
+    @State private var dials = SettingsDialGroup()
 
     private let defaults = BackupPolicy()
 
@@ -398,6 +413,20 @@ private struct BackupPolicyControls: View {
                 .font(.callout)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
+            if let savedPolicy {
+                if policy.retentionCount < savedPolicy.retentionCount {
+                    Text("If you approve this change, Shisa removes the oldest backups it manages in this folder until the count is within the new limit.")
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                Button("Restore Defaults") {
+                    dials.restore()
+                    policy = defaults
+                }
+                .disabled(policy == defaults)
+                .padding(.top, 4)
+            }
         }
     }
 
@@ -411,10 +440,7 @@ private struct BackupPolicyControls: View {
                 .foregroundStyle(.secondary)
                 .accessibilityHidden(true)
             SettingsDial(title: title, unit: unit, value: value, defaultValue: defaultValue, savedValue: savedValue,
-                         maximum: maximum, revision: dialRevision, animateRestore: false, begin: {
-                             dialRevision &+= 1
-                             return dialRevision
-                         }, change: change)
+                         maximum: maximum, group: dials, change: change)
                 .frame(width: 120, height: 28)
                 .help(savedValue == nil ? "Drag left or right. Green shows the default."
                                         : "Drag left or right. Green shows the default. Yellow shows the saved value.")

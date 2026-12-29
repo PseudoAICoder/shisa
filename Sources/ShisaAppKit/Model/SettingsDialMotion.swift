@@ -1,4 +1,23 @@
 import Foundation
+import Observation
+
+@MainActor
+@Observable
+final class SettingsDialGroup {
+    private(set) var revision: UInt = 0
+    private(set) var animateRestore = false
+
+    @discardableResult
+    func stop() -> UInt {
+        restore(animated: false)
+        return revision
+    }
+
+    func restore(animated: Bool = true) {
+        revision &+= 1
+        animateRestore = animated
+    }
+}
 
 struct SettingsDialMotion {
     private static let pointsPerSecond = 6.0

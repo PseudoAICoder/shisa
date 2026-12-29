@@ -18,7 +18,7 @@ Approve the destination and save the first backup. Show any error and keep setup
 
 ## Daily use
 
-Open **Settings → Backup → Manage backup…**. Adjust the dials and click **Save Backup Settings**. The same choices are available when you turn on backups.
+Open **Settings → Backup → Manage backup…**. When you change a dial, **Done** changes to **Save**. Click **Save** to apply the changes. Click **Restore Defaults** to reset both dials. The new values take effect only after you save and approve them. The same interval and copy limits are available when you turn on backups.
 
 | Setting | Default | Range |
 | --- | --- | --- |
@@ -84,4 +84,6 @@ The daemon copies the live database with the SQLite online backup API. It checks
 
 Each version 2 archive contains the SHISABACKUP marker, version byte, ML-KEM-1024 encapsulation, ephemeral X25519 public key, wrapped random 256-bit key, and AES-GCM encrypted database. Shisa uses its existing recovery wrapping method with a separate backup context. The complete header is authenticated. The file name, size, and date remain visible.
 
-The recovery key unlocks both layers. An independent passphrase would provide an additional barrier if the recovery key leaked. It would also prevent recovery if the user lost either secret. This design favors one offline recovery key. The unreleased passphrase prototype is incompatible. Standalone SQLite recovery remains available.
+Shisa always encrypts the complete snapshot. Each archive uses a new random key. The recovery public keys protect that key. The optional recovery key check only confirms that the user has the right key. It does not change how Shisa encrypts the backup. Recovery can also read a standalone SQLite database.
+
+Shisa writes a signed record before publishing a new archive. After an interruption it checks whether the archive matches that record. A completed archive becomes the current copy. An incomplete attempt leaves the previous settings in effect. Shisa saves approved changes to the copy limit before it removes older backups. It retries failed cleanup independently of the next scheduled save.

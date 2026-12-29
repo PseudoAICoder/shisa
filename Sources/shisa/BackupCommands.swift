@@ -109,12 +109,12 @@ struct BackupStatusCommand: VaultCommand {
     func run(using client: VaultClient) throws {
         let report = try client.backup(.status)
         guard let destination = report.destination else {
+            if let failure = report.failure { throw ClientError.failure(failure) }
             Console.out("Automatic backups are off.")
             return
         }
         BackupText.printPolicy(report.policy)
         Console.out("Destination: \(destination)")
-        Console.out("Protection: File contents and vault metadata")
         if let newest = report.files.first {
             Console.out("Newest backup in this folder: \(BackupText.describe(newest))")
             Console.out(BackupUpload.check(URL(filePath: newest))?.rawValue ?? BackupText.uploadReminder)

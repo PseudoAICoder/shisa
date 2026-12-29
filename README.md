@@ -32,6 +32,10 @@ Install the `shisa` skill for your Coding agent so it protects your credentials 
 shisa skill setup
 ```
 
+## Backups
+
+Shisa supports periodic encrypted backups of the vault to an external folder, which can be safely synced to your iCloud Drive, Google Drive, or Dropbox, etc.
+
 ## Security
 
 All `shisa` binaries and libraries are notarized and installed as `root`. Cross-process communications (CLI to daemon) are verified by both ends. This hardened runtime ensures `shisa` cannot be tampered with.

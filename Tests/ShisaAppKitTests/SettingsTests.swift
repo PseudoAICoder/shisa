@@ -20,9 +20,9 @@ import Testing
         #expect(model.gateMode == .hold)
         #expect(model.durations[.window] == "60")
 
-        let revision = model.dialRevision
+        let revision = model.dials.revision
         model.restoreDefaults()
-        #expect(model.dialRevision != revision)
+        #expect(model.dials.revision != revision)
         #expect(!model.hasEdits)
 
         model.gateMode = .retry
@@ -33,7 +33,7 @@ import Testing
         #expect(model.savedSeconds(for: .window) == 60)
         await model.save()
         #expect(model.savedSeconds(for: .window) == 900)
-        #expect(!model.animateDialRestore)
+        #expect(!model.dials.animateRestore)
 
         #expect(try Config.load(from: home.path) == config)
         #expect(daemon.requests == [.reload])
@@ -68,16 +68,16 @@ import Testing
         let model = SettingsModel(client: daemon.client(home: home.root))
         await model.loadIfNeeded()
 
-        #expect(!model.animateDialRestore)
+        #expect(!model.dials.animateRestore)
         model.restoreDefaults()
-        #expect(model.animateDialRestore)
-        let revision = model.dialRevision
+        #expect(model.dials.animateRestore)
+        let revision = model.dials.revision
         #expect(model.canSave)
         #expect(try Config.load(from: home.path) == existing)
         #expect(daemon.requests.isEmpty)
 
         model.discardEdits()
-        #expect(model.animateDialRestore && model.dialRevision != revision)
+        #expect(model.dials.animateRestore && model.dials.revision != revision)
         #expect(!model.hasEdits)
         #expect(model.gateMode == .retry)
 
