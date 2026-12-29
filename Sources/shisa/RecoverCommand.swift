@@ -20,6 +20,10 @@ enum Recovery {
         } else {
             text = String(decoding: try StandardInput.read(limit: 4096, limitError: "the recovery key input is too long"), as: UTF8.self)
         }
+        return try parseKey(text)
+    }
+
+    static func parseKey(_ text: String) throws -> RecoveryKey {
         do {
             return try RecoveryKey.parse(text)
         } catch let error as RecoveryKeyError {
@@ -33,7 +37,7 @@ enum Recovery {
         let stripped = entryPath.hasPrefix("~/") ? String(entryPath.dropFirst(2)) : entryPath
         for part in stripped.split(separator: "/", omittingEmptySubsequences: true) {
             if part == "." { continue }
-            guard part != ".." else { throw ClientError.failure("the vault holds an unsafe path: \(entryPath)") }
+            guard part != "..", !part.contains("\u{0}") else { throw ClientError.failure("the vault holds an unsafe path: \(entryPath)") }
             components.append(part)
         }
         guard !components.isEmpty else { throw ClientError.failure("the vault holds an empty path") }
@@ -57,7 +61,8 @@ enum Recovery {
         }
     }
 
-    static func relativePath(for version: VaultVersion, of file: VaultFile) -> String {
+    static func relativePath(for version: VaultVersion, of file: VaultFile) throws -> String {
+        guard VaultID.isValid(version.id) else { throw ClientError.failure("the vault holds an invalid version ID") }
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "en_US_POSIX")
         formatter.timeZone = TimeZone(identifier: "UTC")
@@ -81,13 +86,17 @@ enum Recovery {
             throw ClientError.failure("cannot read the vault: \(describeVaultError(error))")
         }
         guard !entries.isEmpty else { throw ClientError.failure("the vault has no files") }
+        return recoverAll(entries, key: key, destination: destination)
+    }
+
+    static func recoverAll(_ entries: [RecoverableFile], key: RecoveryKey, destination: URL?) -> RecoveryReport {
         var report = RecoveryReport()
         for entry in entries {
             let label = entry.links.first?.path ?? entry.file.name
             var sealed = [(label, entry.ciphertext, { try relativePath(for: entry) })]
             for kept in entry.versions {
                 sealed.append(("\(label) (old content, replaced \(kept.version.replaced.formatted(.iso8601)))", kept.ciphertext,
-                               { relativePath(for: kept.version, of: entry.file) }))
+                               { try relativePath(for: kept.version, of: entry.file) }))
             }
             for (name, ciphertext, location) in sealed {
                 do {
@@ -124,7 +133,7 @@ struct RecoverCommand: DocumentedCommand {
             Example(command: "shisa recover --key - --verify", result: "Check that the key you type decrypts every file. Write nothing."),
             Example(command: "shisa recover --key - --from /Volumes/Backup/shisa --to ~/recovered", result: "Decrypt a backup copy of the vault into ~/recovered."),
         ],
-        exits: [.failure, .usage],
+        exits: [.failure, .usage, .needsTerminal],
         exitNote: "1 also means that the key did not decrypt every file.")
 
     static let configuration = CommandConfiguration(

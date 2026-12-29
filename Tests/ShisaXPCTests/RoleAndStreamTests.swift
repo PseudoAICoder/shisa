@@ -60,7 +60,7 @@ private let opened = EventDraft.vaultOpened(.start)
         .undelete(.path("~/x")), .purge(fileIDs: [], allDeleted: true), .unprotect(selection: FileSelection(all: true)),
         .approve(selection: FileSelection(all: true), seconds: nil),
         .lease(selection: FileSelection(all: true), seconds: nil, endOnLock: false, command: ["x"]), .lock, .reload,
-        .protectFolder(path: "~/x", groups: []), .purgeVersions(fileIDs: []), .initialize(replaceKeys: false), .groupList,
+        .protectFolder(path: "~/x", groups: []), .purgeVersions(fileIDs: []), .initialize(replaceKeys: false), .backup(.status), .groupList,
         .groupAdd(group: "a", paths: []), .groupRemove(group: "a", paths: []), .groupDelete(group: "aws"), .groupSet(group: "a", unlockTogether: true),
         .subscribe(after: nil), .shown(id: 1, visible: true),
     ]

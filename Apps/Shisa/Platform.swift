@@ -92,8 +92,44 @@ final class Platform: AppPlatform {
         panel.resolvesAliases = false
         panel.treatsFilePackagesAsDirectories = true
         panel.directoryURL = URL(filePath: NSHomeDirectory())
+        return await choose(in: panel)
+    }
+
+    private static var iCloudDriveRoot: URL {
+        FileManager.default.homeDirectoryForCurrentUser.appending(path: "Library/Mobile Documents/com~apple~CloudDocs", directoryHint: .isDirectory)
+    }
+
+    var iCloudDriveFolder: URL? {
+        let root = Self.iCloudDriveRoot
+        return (try? root.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true ? root : nil
+    }
+
+    func isInICloudDrive(_ folder: URL) -> Bool {
+        folder.standardizedFileURL.pathComponents.starts(with: Self.iCloudDriveRoot.pathComponents)
+            || FileManager.default.isUbiquitousItem(at: folder)
+    }
+
+    func chooseBackupFolder(startingAt folder: URL?) async -> URL? {
+        let panel = NSOpenPanel()
+        panel.message = "Choose a folder for your backups. Shisa Backups is the suggested name."
+        panel.prompt = "Choose Folder"
+        panel.canChooseFiles = false
+        panel.canChooseDirectories = true
+        panel.canCreateDirectories = true
+        panel.allowsMultipleSelection = false
+        let start = folder ?? FileManager.default.homeDirectoryForCurrentUser
+        let suggested = start.appending(path: "Shisa Backups", directoryHint: .isDirectory)
+        panel.directoryURL = (try? suggested.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true ? suggested : start
+        return await choose(in: panel)
+    }
+
+    private func choose(in panel: NSOpenPanel) async -> URL? {
         let answer = if let window = windows?.mainWindow { await panel.beginSheetModal(for: window) } else { await panel.begin() }
         return answer == .OK ? panel.url : nil
+    }
+
+    func openICloudSettings() {
+        openLink("x-apple.systempreferences:com.apple.systempreferences.AppleIDSettings?iCloud")
     }
 
     func openSetup() { windows?.showSetup() }

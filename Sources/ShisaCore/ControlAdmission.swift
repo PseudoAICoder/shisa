@@ -82,7 +82,7 @@ public enum ControlAdmission: Equatable, Sendable {
 extension ControlResponse {
     public func answers(_ operation: ControlOperation) -> Bool {
         switch (self, operation) {
-        case (.error, _), (.status, .status), (.list, .list), (.initialized, .initialize),
+        case (.error, _), (.backup, .backup), (.status, .status), (.list, .list), (.initialized, .initialize),
              (.entry, .protect), (.entry, .update), (.entry, .delete), (.entry, .undelete),
              (.folder, .protectFolder), (.purged, .purge), (.purgedVersions, .purgeVersions),
              (.unprotected, .unprotect), (.granted, .approve), (.granted, .lease),

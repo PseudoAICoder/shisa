@@ -299,6 +299,7 @@ final class Running: Sendable {
         )
         let controlHandler = controlHandler
         try controlHandler.recordMovedLinks()
+        controlHandler.backups.start()
         let linkEventWatcher = LinkEventWatcher(paths: paths, catalog: { volume.catalog }, settle: { ids, startup in
             controlHandler.settleLinks(ids, startup: startup)
         }, confirm: { controlHandler.confirmReplacements($0) }, notify: { $0.forEach { events.report(.linksSettled($0)) } })
@@ -431,6 +432,7 @@ final class Running: Sendable {
     }
 
     func beginShutdown() {
+        controlHandler.backups.stop()
         gate.shutdown()
         for ended in grants.endAll(reason: .daemonStop) {
             recordEnd(ended)

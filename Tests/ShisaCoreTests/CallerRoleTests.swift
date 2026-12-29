@@ -4,7 +4,7 @@ import Testing
 
 @Suite struct CallerRoleTests {
     static let appRequests: Set<ControlOperation> = [
-        .status, .list, .groupList, .subscribe, .shown, .lock, .reload, .initialize, .protect, .protectFolder, .update, .unprotect, .delete,
+        .backup, .status, .list, .groupList, .subscribe, .shown, .lock, .reload, .initialize, .protect, .protectFolder, .update, .unprotect, .delete,
         .undelete, .purge, .purgeVersions, .approve, .groupAdd, .groupRemove, .groupDelete, .groupSet,
     ]
 

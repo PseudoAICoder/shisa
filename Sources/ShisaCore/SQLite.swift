@@ -202,3 +202,26 @@ final class SQLiteConnection: @unchecked Sendable {
         }
     }
 }
+
+extension SQLiteConnection {
+    func copySnapshot(to url: URL) throws {
+        let destination = try SQLiteConnection(url: url, mode: .readWriteCreate)
+        try lock.withLock {
+            let source = try requireHandle()
+            let target = try destination.requireHandle()
+            guard let copy = sqlite3_backup_init(target, "main", source, "main") else {
+                throw SQLiteError(code: sqlite3_errcode(target), message: "cannot start vault backup")
+            }
+            let step = sqlite3_backup_step(copy, -1)
+            let result = sqlite3_backup_finish(copy)
+            guard step == SQLITE_DONE, result == SQLITE_OK else {
+                throw SQLiteError(code: result == SQLITE_OK ? step : result, message: "cannot copy vault")
+            }
+        }
+        guard try destination.query("PRAGMA quick_check") == [[.text("ok")]],
+              try destination.query("PRAGMA foreign_key_check").isEmpty else {
+            throw SQLiteError(code: SQLITE_CORRUPT, message: "invalid vault backup")
+        }
+        try destination.closeAsOneFile()
+    }
+}

@@ -151,6 +151,8 @@ public struct ApprovalPresentation: Sendable {
                                 ? "Shisa restores the listed files as protected files."
                                 : "Shisa restores the files as protected files and returns them to the listed groups.",
                                 warning: groups.isEmpty ? nil : groupsWarning, sections: files + Self.groups(groups))
+        case .backupSettings(let action):
+            self = presentation("Change automatic backups?", action)
         case .replaceEmptyVault:
             self = presentation("Replace the empty vault?",
                                 "Shisa creates a new device key and recovery key for the empty vault.",
