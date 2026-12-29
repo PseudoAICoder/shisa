@@ -48,6 +48,13 @@ public enum AuditEvent: String, Codable, Sendable, CaseIterable {
     case groupRemove = "group_remove"
     case groupDelete = "group_delete"
     case groupSet = "group_set"
+    case backupEnabled = "backup_enabled"
+    case backupConfigured = "backup_configured"
+    case backupDisabled = "backup_disabled"
+    case backupSaved = "backup_saved"
+    case backupSkipped = "backup_skipped"
+    case backupRemoved = "backup_removed"
+    case backupFailed = "backup_failed"
     case initialize = "init"
 }
 

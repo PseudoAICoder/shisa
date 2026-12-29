@@ -79,7 +79,7 @@ package final class ControlHandler: ControlRequestHandling {
         self.paths = paths
         self.trash = trash ?? TrashLocator(home: paths.home)
         self.store = store
-        backups = VaultBackups(database: store.database, paths: paths)
+        backups = VaultBackups(database: store.database, paths: paths, audit: audit)
         self.volume = volume
         self.grants = grants
         self.gate = gate

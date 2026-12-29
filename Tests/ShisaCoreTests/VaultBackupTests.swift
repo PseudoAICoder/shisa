@@ -2,10 +2,45 @@ import Foundation
 import Testing
 @testable import ShisaCore
 
+private extension VaultFixture {
+    func backups() -> VaultBackups {
+        VaultBackups(database: database, paths: paths, audit: AuditLog(url: paths.auditLog))
+    }
+}
+
 @Suite struct VaultBackupTests {
+    @Test func auditTracksBackupsAndRetentionWithoutLoggingPolls() throws {
+        let vault = try VaultFixture()
+        let backups = vault.backups()
+        let folder = vault.home.url.appending(path: "Backups")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+        let first = try backups.perform(.enable(destination: folder.path, verification: nil))
+        let original = try #require(first.files.first)
+        _ = try vault.store().protect(vault.target)
+        _ = try backups.perform(.now)
+        _ = try backups.perform(.configure(policy: .init(intervalHours: 1, retentionCount: 1)))
+        let now = Date()
+        backups.tick(now: now)
+        backups.tick(now: now.addingTimeInterval(3601))
+        _ = try backups.perform(.list)
+        _ = try backups.perform(.status)
+        _ = try backups.perform(.disable)
+        let entries = AuditLog.entries(at: vault.paths.auditLog)
+        #expect(entries.map { $0["event"] } == [
+            .string("backup_saved"), .string("backup_enabled"), .string("backup_saved"),
+            .string("backup_configured"), .string("backup_removed"), .string("backup_skipped"), .string("backup_disabled"),
+        ])
+        let configured = try #require(entries.first { $0["event"] == .string("backup_configured") })
+        #expect(configured["interval_hours"] == .number(1))
+        #expect(configured["retention_count"] == .number(1))
+        #expect(entries.first { $0["event"] == .string("backup_removed") }?["file"] == .string(vault.paths.tildePath(URL(filePath: original))))
+        #expect(entries.first { $0["event"] == .string("backup_skipped") }?["source"] == .string("scheduled"))
+        #expect(entries.filter { $0["event"] == .string("backup_saved") }.last?["source"] == .string("manual"))
+    }
+
     @Test func standaloneSnapshotsAndRestart() throws {
         let vault = try VaultFixture()
-        let backups = VaultBackups(database: vault.database, paths: vault.paths)
+        let backups = vault.backups()
         let folder = vault.home.url.appending(path: "Backups")
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
         let first = try backups.perform(.enable(destination: folder.path, verification: nil))
@@ -16,7 +51,7 @@ import Testing
         }
         let original = URL(filePath: try #require(first.files.first))
         #expect(try read(original).isEmpty)
-        let resumed = VaultBackups(database: vault.database, paths: vault.paths)
+        let resumed = vault.backups()
         let now = Date()
         resumed.tick(now: now)
         resumed.tick(now: now.addingTimeInterval(600))
@@ -42,7 +77,7 @@ import Testing
         _ = try vault.store().protect(vault.target)
         let folder = vault.home.url.appending(path: "Backups")
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
-        let backups = VaultBackups(database: vault.database, paths: vault.paths)
+        let backups = vault.backups()
         let wrong = try RecoveryKey.generate()
         #expect(throws: BackupFailure.mismatch) {
             try backups.perform(.enable(destination: folder.path, verification: wrong.publicKeys))
@@ -71,7 +106,7 @@ import Testing
         let folder = vault.home.url.appending(path: "Watched")
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
         _ = try vault.store().protectFolder(folder)
-        let backups = VaultBackups(database: vault.database, paths: vault.paths)
+        let backups = vault.backups()
         #expect(throws: BackupFailure.watched) {
             try backups.perform(.enable(destination: folder.path, verification: nil))
         }
@@ -80,7 +115,7 @@ import Testing
 
     @Test func retryUsesOnlyTheOriginalDestination() throws {
         let vault = try VaultFixture()
-        let backups = VaultBackups(database: vault.database, paths: vault.paths)
+        let backups = vault.backups()
         let folder = vault.home.url.appending(path: "Backups")
         let moved = vault.home.url.appending(path: "Offline")
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
@@ -90,18 +125,25 @@ import Testing
         backups.tick(now: now)
         try FileManager.default.moveItem(at: folder, to: moved)
         backups.tick(now: now.addingTimeInterval(86401))
+        backups.tick(now: now.addingTimeInterval(86410))
         #expect(try backups.perform(.status).failure != nil)
+        let failures = AuditLog.entries(at: vault.paths.auditLog).filter { $0["event"] == .string("backup_failed") }
+        #expect(failures.count == 1)
+        #expect(failures.first?["source"] == .string("scheduled"))
         #expect(!FileManager.default.fileExists(atPath: folder.path))
         try FileManager.default.moveItem(at: moved, to: folder)
         backups.tick(now: now.addingTimeInterval(86416))
         let history = try backups.perform(.list)
         #expect(history.failure == nil)
         #expect(history.files.count == 2)
+        let last = AuditLog.entries(at: vault.paths.auditLog).last
+        #expect(last?["event"] == .string("backup_saved"))
+        #expect(last?["source"] == .string("scheduled"))
     }
 
     @Test func changedSettingsCannotRedirectBackups() throws {
         let vault = try VaultFixture()
-        let backups = VaultBackups(database: vault.database, paths: vault.paths)
+        let backups = vault.backups()
         let folder = vault.home.url.appending(path: "Backups")
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
         _ = try backups.perform(.enable(destination: folder.path, verification: nil))
@@ -124,14 +166,14 @@ import Testing
         let vault = try VaultFixture()
         let folder = vault.home.url.appending(path: "Backups")
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
-        let backups = VaultBackups(database: vault.database, paths: vault.paths)
+        let backups = vault.backups()
         let initial = try backups.perform(.enable(destination: folder.path, verification: nil))
         #expect(initial.policy.intervalHours == 24)
         #expect(initial.policy.retentionCount == 14)
         #expect(try backups.perform(.now).skipped)
         let next = Date().addingTimeInterval(86401)
         backups.tick(now: next)
-        let resumed = VaultBackups(database: vault.database, paths: vault.paths)
+        let resumed = vault.backups()
         _ = try vault.store().protect(vault.target)
         resumed.tick(now: next.addingTimeInterval(86399))
         #expect(try resumed.perform(.list).files == initial.files)
@@ -145,7 +187,7 @@ import Testing
         let vault = try VaultFixture()
         let folder = vault.home.url.appending(path: "Backups")
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
-        let backups = VaultBackups(database: vault.database, paths: vault.paths)
+        let backups = vault.backups()
         for (hours, keep) in [(0, 1), (49, 30), (24, 0), (1, 31)] {
             let policy = BackupPolicy(intervalHours: hours, retentionCount: keep)
             #expect(throws: BackupFailure.policy) {
@@ -157,7 +199,7 @@ import Testing
         _ = try backups.perform(.configure(policy: .init(intervalHours: 1, retentionCount: 2)))
         let now = Date()
         _ = try vault.store().protect(vault.target)
-        let resumed = VaultBackups(database: vault.database, paths: vault.paths)
+        let resumed = vault.backups()
         resumed.tick(now: now.addingTimeInterval(3500))
         #expect(try resumed.perform(.list).files.count == 1)
         resumed.tick(now: now.addingTimeInterval(3600))
@@ -170,8 +212,8 @@ import Testing
         let other = try VaultFixture()
         let folder = vault.home.url.appending(path: "Backups")
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
-        let backups = VaultBackups(database: vault.database, paths: vault.paths)
-        let second = VaultBackups(database: other.database, paths: other.paths)
+        let backups = vault.backups()
+        let second = other.backups()
         let unrelated = try second.perform(.enable(destination: folder.path, verification: nil))
         let first = try backups.perform(.enable(destination: folder.path, verification: nil, policy: .init(retentionCount: 2)))
         let path = try #require(first.files.first)
@@ -200,7 +242,7 @@ import Testing
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
         let legacy = folder.appending(path: "Shisa 2026-01-01 00-00-00.000 UTC \(UUID().uuidString).shisabackup")
         try Data("earlier backup".utf8).write(to: legacy)
-        let backups = VaultBackups(database: vault.database, paths: vault.paths)
+        let backups = vault.backups()
         let first = try backups.perform(.enable(destination: folder.path, verification: nil))
         var expected = [String]()
         for index in 1...14 {
@@ -220,7 +262,7 @@ import Testing
         let vault = try VaultFixture()
         let folder = vault.home.url.appending(path: "Backups")
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
-        let backups = VaultBackups(database: vault.database, paths: vault.paths)
+        let backups = vault.backups()
         let first = try backups.perform(.enable(destination: folder.path, verification: nil, policy: .init(retentionCount: 1)))
         let path = URL(filePath: try #require(first.files.first))
         let userFile = Data("user file".utf8)
@@ -235,7 +277,7 @@ import Testing
         let vault = try VaultFixture()
         let folder = vault.home.url.appending(path: "Backups")
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
-        let backups = VaultBackups(database: vault.database, paths: vault.paths)
+        let backups = vault.backups()
         _ = try backups.perform(.enable(destination: folder.path, verification: nil))
         let settings = vault.paths.supportDirectory.appending(path: "backups.json")
         let pending = vault.paths.supportDirectory.appending(path: "backups.pending")
@@ -244,7 +286,7 @@ import Testing
         let saved = try backups.perform(.now)
         try FileManager.default.moveItem(at: settings, to: pending)
         try initial.write(to: settings)
-        let resumed = VaultBackups(database: vault.database, paths: vault.paths)
+        let resumed = vault.backups()
         let result = try resumed.perform(.now)
         #expect(result.skipped)
         #expect(result.files == saved.files)
@@ -261,7 +303,7 @@ import Testing
         let vault = try VaultFixture()
         let folder = vault.home.url.appending(path: "Backups")
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
-        let backups = VaultBackups(database: vault.database, paths: vault.paths)
+        let backups = vault.backups()
         let first = try backups.perform(.enable(destination: folder.path, verification: nil))
         _ = try vault.store().protect(vault.target)
         let middle = try backups.perform(.now)
@@ -279,7 +321,7 @@ import Testing
         let folder = vault.home.url.appending(path: "Backups")
         let moved = vault.home.url.appending(path: "Offline")
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
-        let backups = VaultBackups(database: vault.database, paths: vault.paths)
+        let backups = vault.backups()
         _ = try backups.perform(.enable(destination: folder.path, verification: nil))
         _ = try vault.store().protect(vault.target)
         _ = try backups.perform(.now)
@@ -287,7 +329,7 @@ import Testing
         let policy = BackupPolicy(intervalHours: 1, retentionCount: 1)
         let changed = try backups.perform(.configure(policy: policy))
         #expect(changed.failure != nil)
-        let resumed = VaultBackups(database: vault.database, paths: vault.paths)
+        let resumed = vault.backups()
         #expect(try resumed.perform(.status).policy == policy)
         #expect(try FileManager.default.contentsOfDirectory(atPath: moved.path).count == 2)
         try FileManager.default.moveItem(at: moved, to: folder)

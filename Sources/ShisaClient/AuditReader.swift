@@ -101,7 +101,7 @@ public struct AuditEntry: Equatable, Sendable {
         case .approved: .approved
         case .denied: detail == "failed" ? .failed : .refused
         case .timeout, .cooloffReject, .foreignUIDReject: .refused
-        case .integrityFailure, .linkReimportFailed, .mountFailed, .moduleWrongCopy, .updateHoldTimeout: .failed
+        case .backupFailed, .integrityFailure, .linkReimportFailed, .mountFailed, .moduleWrongCopy, .updateHoldTimeout: .failed
         default: nil
         }
     }
