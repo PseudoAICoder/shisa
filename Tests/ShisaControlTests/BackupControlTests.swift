@@ -7,7 +7,7 @@ import Testing
     @Test func changesRequireApprovalAndSavesDoNot() async throws {
         let rig = try ControlRig()
         let folder = try rig.folder("Backups")
-        let enable = ControlRequest.backup(.enable(destination: folder.path, encryption: nil))
+        let enable = ControlRequest.backup(.enable(destination: folder.path, verification: nil))
         rig.unlocker.set(.refuse(.denied))
         guard case .error(.denied, _, _) = await rig.call(enable) else {
             Issue.record("Expected setup to require approval")

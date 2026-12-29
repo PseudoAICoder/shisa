@@ -7,10 +7,12 @@ struct BackupFolderStatus: Sendable {
     let report: BackupReport
     let newest: URL?
     let newestDate: Date?
+    let upload: BackupUpload?
 
     init(_ report: BackupReport) {
         self.report = report
         newest = report.files.first.map { URL(filePath: $0) }
+        upload = newest.flatMap(BackupUpload.check)
         newestDate = try? newest?.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate
     }
 
@@ -49,10 +51,10 @@ final class BackupSettingsModel {
 
     func clearActionFailure() { actionFailure = nil }
 
-    func enable(folder: URL, passphrase: String?) async -> Bool {
-        await perform("Saving backup settings and making a backup…") {
-            let encryption = try passphrase.map { try BackupEncryption.create(passphrase: $0) }
-            return .enable(destination: folder.path, encryption: encryption)
+    func enable(folder: URL, recoveryKey: String?) async -> Bool {
+        await perform("Making the first backup in this folder…") {
+            let verification = try recoveryKey.map { try RecoveryKey.parse($0).publicKeys }
+            return .enable(destination: folder.path, verification: verification)
         }
     }
 
@@ -71,7 +73,7 @@ final class BackupSettingsModel {
             statusFailure = nil
             return true
         } catch {
-            actionFailure = ActionRunner.message(error)
+            actionFailure = (error as? RecoveryKeyError).map { $0.description } ?? ActionRunner.message(error)
             return false
         }
     }

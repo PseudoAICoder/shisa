@@ -85,12 +85,12 @@ func mode(_ url: URL) throws -> Int {
         let vault = try makeVault(sizes: [1, 3389])
         let before = try FileManager.default.subpathsOfDirectory(atPath: vault.home.url.path(percentEncoded: false)).sorted()
 
-        let report = try Recovery.recoverAll(from: vault.home.paths.databaseFile, key: try vault.key, destination: nil)
+        let report = try OfflineRecovery.recoverAll(from: vault.home.paths.databaseFile, key: try vault.key, destination: nil)
         #expect(report.failed.isEmpty)
         #expect(report.recovered.count == 2)
         #expect(try FileManager.default.subpathsOfDirectory(atPath: vault.home.url.path(percentEncoded: false)).sorted() == before)
 
-        let wrong = try Recovery.recoverAll(from: vault.home.paths.databaseFile, key: try RecoveryKey.generate(), destination: nil)
+        let wrong = try OfflineRecovery.recoverAll(from: vault.home.paths.databaseFile, key: try RecoveryKey.generate(), destination: nil)
         #expect(wrong.recovered.isEmpty)
         #expect(wrong.failed.count == 2)
     }
@@ -99,7 +99,7 @@ func mode(_ url: URL) throws -> Int {
         let vault = try makeVault(sizes: [1, 116, 3389, 1 << 20])
         let destination = vault.home.url.appending(path: "recovered")
 
-        let report = try Recovery.recoverAll(from: vault.home.paths.databaseFile, key: try vault.key, destination: destination)
+        let report = try OfflineRecovery.recoverAll(from: vault.home.paths.databaseFile, key: try vault.key, destination: destination)
         #expect(report.failed.isEmpty)
         #expect(report.recovered.count == 4)
         for (entry, content) in vault.files {
@@ -118,7 +118,7 @@ func mode(_ url: URL) throws -> Int {
         let versionID = try #require(try vault.store.database.catalog().versions(of: entry.file.id).first).id
         let destination = vault.home.url.appending(path: "out")
 
-        let report = try Recovery.recoverAll(from: vault.home.paths.databaseFile, key: try vault.key, destination: destination)
+        let report = try OfflineRecovery.recoverAll(from: vault.home.paths.databaseFile, key: try vault.key, destination: destination)
         #expect(report.failed.isEmpty)
         #expect(report.recovered.count == 2)
         #expect(try Data(contentsOf: destination.appending(path: String(entry.links[0].path.dropFirst(2)))) == newContent)
@@ -142,7 +142,7 @@ func mode(_ url: URL) throws -> Int {
         try FileManager.default.removeItem(at: vault.home.paths.supportDirectory)
         let destination = vault.home.url.appending(path: "from-backup")
 
-        let report = try Recovery.recoverAll(from: Recovery.databaseFile(from: backup), key: try vault.key, destination: destination)
+        let report = try OfflineRecovery.recoverAll(from: OfflineRecovery.databaseFile(from: backup), key: try vault.key, destination: destination)
         #expect(report.failed.isEmpty)
         #expect(report.recovered.count == 2)
         for (entry, content) in vault.files {
@@ -160,7 +160,7 @@ func mode(_ url: URL) throws -> Int {
         _ = try vault.store.delete(fileID: deleted.entry.file.id)
         let destination = vault.home.url.appending(path: "out")
 
-        let report = try Recovery.recoverAll(from: vault.home.paths.databaseFile, key: try vault.key, destination: destination)
+        let report = try OfflineRecovery.recoverAll(from: vault.home.paths.databaseFile, key: try vault.key, destination: destination)
         #expect(report.failed.isEmpty)
         #expect(report.recovered.count == 3)
         #expect(try Data(contentsOf: destination.appending(path: ".dir0/credentials")) == vault.files[0].content)
@@ -170,7 +170,7 @@ func mode(_ url: URL) throws -> Int {
 
     @Test func aWrongKeyRecoversNothingAndReportsEveryFailure() throws {
         let vault = try makeVault(sizes: [10, 20])
-        let report = try Recovery.recoverAll(
+        let report = try OfflineRecovery.recoverAll(
             from: vault.home.paths.databaseFile, key: try RecoveryKey.generate(), destination: vault.home.url.appending(path: "out")
         )
         #expect(report.recovered.isEmpty)
@@ -181,8 +181,8 @@ func mode(_ url: URL) throws -> Int {
     @Test func refusesToOverwriteExistingFiles() throws {
         let vault = try makeVault(sizes: [10])
         let destination = vault.home.url.appending(path: "out")
-        #expect(try Recovery.recoverAll(from: vault.home.paths.databaseFile, key: try vault.key, destination: destination).failed.isEmpty)
-        let again = try Recovery.recoverAll(from: vault.home.paths.databaseFile, key: try vault.key, destination: destination)
+        #expect(try OfflineRecovery.recoverAll(from: vault.home.paths.databaseFile, key: try vault.key, destination: destination).failed.isEmpty)
+        let again = try OfflineRecovery.recoverAll(from: vault.home.paths.databaseFile, key: try vault.key, destination: destination)
         #expect(again.recovered.isEmpty)
         #expect(again.failed.count == 1)
     }
@@ -192,7 +192,7 @@ func mode(_ url: URL) throws -> Int {
         let connection = try SQLiteConnection(url: vault.home.paths.databaseFile, mode: .readWrite)
         try connection.run("UPDATE files SET ciphertext = ? WHERE id = ?", [.blob(Data("{}".utf8)), .text(vault.files[0].entry.file.id)])
         try connection.execute("PRAGMA wal_checkpoint(TRUNCATE)")
-        let report = try Recovery.recoverAll(
+        let report = try OfflineRecovery.recoverAll(
             from: vault.home.paths.databaseFile, key: try vault.key, destination: vault.home.url.appending(path: "out")
         )
         #expect(report.recovered.count == 1)
@@ -202,28 +202,28 @@ func mode(_ url: URL) throws -> Int {
     @Test func aMissingStoreIsAClearFailure() throws {
         let home = try TempHome()
         #expect(throws: ClientError.self) {
-            try Recovery.recoverAll(from: home.paths.databaseFile, key: try RecoveryKey.generate(), destination: home.url.appending(path: "out"))
+            try OfflineRecovery.recoverAll(from: home.paths.databaseFile, key: try RecoveryKey.generate(), destination: home.url.appending(path: "out"))
         }
     }
 
     @Test func entryPathsCannotEscapeTheFolder() throws {
-        #expect(try Recovery.relativePath(for: "~/.aws/credentials") == ".aws/credentials")
-        #expect(try Recovery.relativePath(for: "/etc/hosts") == "_absolute/etc/hosts")
-        #expect(throws: ClientError.self) { try Recovery.relativePath(for: "~/../../etc/passwd") }
-        #expect(throws: ClientError.self) { try Recovery.relativePath(for: "~") }
-        #expect(Recovery.safeName("../x", fallback: "f") == "f")
-        #expect(Recovery.safeName("..", fallback: "f") == "f")
-        #expect(Recovery.safeName("credentials", fallback: "f") == "credentials")
+        #expect(try OfflineRecovery.relativePath(for: "~/.aws/credentials") == ".aws/credentials")
+        #expect(try OfflineRecovery.relativePath(for: "/etc/hosts") == "_absolute/etc/hosts")
+        #expect(throws: ClientError.self) { try OfflineRecovery.relativePath(for: "~/../../etc/passwd") }
+        #expect(throws: ClientError.self) { try OfflineRecovery.relativePath(for: "~") }
+        #expect(OfflineRecovery.safeName("../x", fallback: "f") == "f")
+        #expect(OfflineRecovery.safeName("..", fallback: "f") == "f")
+        #expect(OfflineRecovery.safeName("credentials", fallback: "f") == "credentials")
     }
 
     @Test func theSourceMayBeTheFolderOrTheFile() throws {
         let home = try TempHome()
         let folder = home.url.appending(path: "backup", directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        #expect(Recovery.databaseFile(from: folder).lastPathComponent == VaultDatabase.fileName)
+        #expect(OfflineRecovery.databaseFile(from: folder).lastPathComponent == VaultDatabase.fileName)
         let file = folder.appending(path: "copy.sqlite")
         try Data().write(to: file)
-        #expect(Recovery.databaseFile(from: file) == file)
+        #expect(OfflineRecovery.databaseFile(from: file) == file)
     }
 
     @Test func recoveryKeyIsRequired() {

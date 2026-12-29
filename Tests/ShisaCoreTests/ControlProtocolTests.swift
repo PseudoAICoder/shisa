@@ -45,7 +45,7 @@ import Testing
         .lease(selection: FileSelection(groups: ["aws"]), seconds: 3600, endOnLock: true, command: ["terraform", "apply", "a\nb"]),
         .lock, .reload,
         .initialize(replaceKeys: false), .initialize(replaceKeys: true),
-        .backup(.enable(destination: "/tmp/backups", encryption: nil)), .backup(.status), .groupList,
+        .backup(.enable(destination: "/tmp/backups", verification: nil)), .backup(.status), .groupList,
         .groupAdd(group: "aws", paths: ["~/.aws/config", "~/.aws/credentials"]),
         .groupRemove(group: "aws", paths: ["~/.aws/config"]),
         .groupDelete(group: "aws"), .groupSet(group: "aws", unlockTogether: true),

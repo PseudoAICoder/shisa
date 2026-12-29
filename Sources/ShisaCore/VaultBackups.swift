@@ -24,6 +24,7 @@ struct BackupSchedule {
 }
 
 package enum BackupFailure: String, LocalizedError {
+    case mismatch = "The recovery key does not belong to this vault."
     case settings = "Backup settings could not be verified. Set up backups again."
     case folder = "Open the original backup folder or choose another folder."
     case watched = "Choose a backup folder that Shisa does not watch for new files."
@@ -36,10 +37,9 @@ private struct BackupSettings: Codable {
     let destination: String
     let inode: UInt64
     let volume: String
-    let encryption: BackupEncryption?
     var saved = Data()
 
-    init(destination: String, encryption: BackupEncryption?, paths: VaultPaths) throws {
+    init(destination: String, paths: VaultPaths) throws {
         guard destination.hasPrefix("/"), !destination.utf8.contains(0) else { throw BackupFailure.folder }
         let folder = URL(filePath: destination).resolvingSymlinksInPath()
         for excluded in [paths.supportDirectory, paths.mountPoint] {
@@ -47,7 +47,6 @@ private struct BackupSettings: Codable {
             guard folder.path != path, !folder.path.hasPrefix(path + "/") else { throw BackupFailure.folder }
         }
         self.destination = folder.path(percentEncoded: false)
-        self.encryption = encryption
         var info = stat()
         guard lstat(self.destination, &info) == 0, info.st_mode & S_IFMT == S_IFDIR else { throw BackupFailure.folder }
         inode = info.st_ino
@@ -74,8 +73,7 @@ private struct BackupSettings: Codable {
             format.locale = Locale(identifier: "en_US_POSIX")
             format.timeZone = TimeZone(secondsFromGMT: 0)
             format.dateFormat = "yyyy-MM-dd HH-mm-ss.SSS 'UTC'"
-            let suffix = encryption == nil ? "sqlite" : "shisabackup"
-            let name = "Shisa \(format.string(from: date)) \(id).\(suffix)"
+            let name = "Shisa \(format.string(from: date)) \(id).shisabackup"
             let fd = openat(folder, temporary, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o600)
             guard fd >= 0 else { throw BackupFailure.save }
             defer { close(fd); unlinkat(folder, temporary, 0) }
@@ -164,8 +162,9 @@ package final class VaultBackups: Sendable {
                 guard unlink(settingsURL.path) == 0 || errno == ENOENT else { throw BackupFailure.settings }
                 state = State()
                 return BackupReport()
-            case .enable(let destination, let encryption):
-                settings = try save(BackupSettings(destination: destination, encryption: encryption, paths: paths), now: Date())
+            case .enable(let destination, let verification):
+                if let verification, verification != database.recipients.recovery { throw BackupFailure.mismatch }
+                settings = try save(BackupSettings(destination: destination, paths: paths), now: Date())
                 state = State()
             case .now:
                 guard let current = try load() else { throw BackupFailure.disabled }
@@ -176,7 +175,7 @@ package final class VaultBackups: Sendable {
                 settings = current
             }
             let files = try? settings.files()
-            return BackupReport(destination: settings.destination, encrypted: settings.encryption != nil,
+            return BackupReport(destination: settings.destination, encrypted: true,
                                 files: action == .list ? (files ?? []) : Array((files ?? []).prefix(1)),
                                 failure: files == nil ? BackupFailure.folder.rawValue : state.failure)
         }
@@ -223,10 +222,12 @@ package final class VaultBackups: Sendable {
         defer { try? FileManager.default.removeItem(at: staging) }
         let snapshot = staging.appending(path: "vault.sqlite")
         try database.connection.copySnapshot(to: snapshot)
-        _ = try VaultRecoveryReader.recoveryPublicKeys(at: snapshot)
-        settings.saved = try revision(of: SQLiteConnection(url: snapshot, mode: .readOnlyImmutable))
+        let copy = try SQLiteConnection(url: snapshot, mode: .readOnlyImmutable)
+        let recipients = try VaultDatabase.snapshot(of: copy, key: database.key).recipients
+        guard recipients == database.recipients else { throw BackupFailure.mismatch }
+        settings.saved = try revision(of: copy)
         let data = try Data(contentsOf: snapshot)
-        try settings.publish(settings.encryption?.seal(data) ?? data, date: now)
+        try settings.publish(BackupEncryption.seal(data, recipient: recipients.recovery), date: now)
         let payload = try JSONEncoder().encode(settings)
         let mac = RowMAC.compute(table: "backup-settings-v1", columns: [.blob(payload)], key: database.key)
         try FileIO.atomicWrite(JSONEncoder().encode(SignedSettings(payload: payload, mac: mac)), to: settingsURL)

@@ -136,9 +136,8 @@ package final class ControlHandler: ControlRequestHandling {
             peer.send(respond {
                 let prompt: String
                 switch action {
-                case .enable(let path, let encryption):
-                    let protection = encryption == nil ? "file contents only, with visible names and paths" : "the entire backup"
-                    prompt = "back up to \(path) and encrypt \(protection)"
+                case .enable(let path, _):
+                    prompt = "save encrypted vault backups to \(path)"
                 case .disable:
                     prompt = "turn off automatic backups"
                 case .now, .list, .status:

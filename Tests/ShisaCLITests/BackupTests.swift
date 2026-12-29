@@ -6,19 +6,28 @@ import Testing
 @testable import shisa
 
 @Suite struct BackupCLITests {
+    @Test(arguments: [false, true])
+    func enableAcceptsADestinationAndOptionalVerification(_ verify: Bool) throws {
+        let arguments = ["backup", "enable", "--destination", "backups"]
+        let command = try #require(Shisa.parseAsRoot(arguments + (verify ? ["--verify-key"] : [])) as? BackupEnableCommand)
+        #expect(command.destination == "backups")
+        #expect(command.verifyKey == verify)
+    }
+
     @Test(arguments: [
-        ["backup", "enable", "--destination", "backups"],
-        ["backup", "enable", "--destination", "backups", "--protection", "unknown"],
-        ["backup", "enable", "--destination", "backups", "--protection", "entire", "--passphrase", "secret"],
-        ["backup", "restore", "saved.sqlite"],
-        ["backup", "restore", "saved.sqlite", "--output", "out", "--key", "secret"],
+        ["backup", "enable"],
+        ["backup", "enable", "--destination", "backups", "--protection", "contents"],
+        ["backup", "enable", "--destination", "backups", "--passphrase", "secret"],
+        ["backup", "enable", "--destination", "backups", "--verify-key", "secret"],
+        ["backup", "restore", "saved.shisabackup"],
+        ["backup", "restore", "saved.shisabackup", "--output", "out", "--key", "secret"],
     ])
-    func optionsRequireExplicitChoicesAndRejectSecrets(_ arguments: [String]) {
+    func optionsRequirePathsAndRejectSecrets(_ arguments: [String]) {
         #expect(throws: (any Error).self) { try Shisa.parseAsRoot(arguments) }
     }
 
     @Test(arguments: [false, true])
-    func restoresOfflineAndLeavesTheBackupIntact(_ entire: Bool) throws {
+    func restoresOfflineAndLeavesTheBackupIntact(_ encrypted: Bool) throws {
         let vault = try RecoverTests().makeVault(sizes: [12, 32])
         let first = vault.files[0]
         let replacement = Data("replacement".utf8)
@@ -29,16 +38,22 @@ import Testing
 
         let snapshot = try Data(contentsOf: vault.home.paths.databaseFile)
         let source = vault.home.url.appending(path: "backup")
-        let passphrase = " Test passphrase with spaces "
-        let backup = try entire ? BackupEncryption.create(passphrase: passphrase).seal(snapshot) : snapshot
+        let key = try vault.key
+        let backup = try encrypted ? BackupEncryption.seal(snapshot, recipient: key.publicKeys) : snapshot
         try backup.write(to: source)
         try FileManager.default.removeItem(at: vault.home.paths.supportDirectory)
 
         let output = vault.home.url.appending(path: "recovered")
-        let report = try BackupRestore.extract(from: source, to: output, passphrase: {
-            #expect(entire)
-            return passphrase
-        }, recoveryKey: { try vault.key })
+        let preview = try BackupRestore.preview(from: source, key: key)
+        #expect(Set(preview.map { $0.file.id }) == Set([first.entry.file.id, deleted.entry.file.id]))
+        #expect(preview.first { $0.file.id == first.entry.file.id }?.versions.count == 1)
+        #expect(!FileManager.default.fileExists(atPath: output.path(percentEncoded: false)))
+        var prompts = 0
+        let report = try BackupRestore.extract(from: source, to: output) {
+            prompts += 1
+            return key
+        }
+        #expect(prompts == 1)
 
         #expect(report.recovered.count == 3)
         #expect(try Data(contentsOf: output.appending(path: ".dir0/credentials")) == replacement)
@@ -59,13 +74,10 @@ import Testing
         try data.write(to: output)
 
         #expect(throws: ClientError.conflict("the output path already exists: \(output.path(percentEncoded: false))")) {
-            try BackupRestore.extract(from: backup, to: output, passphrase: {
-                Issue.record("Unexpected passphrase prompt")
-                return ""
-            }, recoveryKey: {
+            try BackupRestore.extract(from: backup, to: output) {
                 Issue.record("Unexpected recovery key prompt")
                 return try RecoveryKey.generate()
-            })
+            }
         }
         #expect(try Data(contentsOf: output) == data)
     }
@@ -81,26 +93,26 @@ import Testing
         let before = try FileManager.default.contentsOfDirectory(atPath: vault.home.url.path()).sorted()
 
         #expect(throws: ClientError.self) {
-            try BackupRestore.extract(from: source, to: output, passphrase: {
-                Issue.record("Unexpected passphrase prompt")
-                return ""
-            }, recoveryKey: { try vault.key })
+            try BackupRestore.extract(from: source, to: output, recoveryKey: { try vault.key })
         }
         #expect(try FileManager.default.contentsOfDirectory(atPath: vault.home.url.path()).sorted() == before)
     }
 
-    @Test func aWrongPassphraseDoesNotAskForTheRecoveryKey() throws {
-        let home = try TempHome()
-        let source = home.url.appending(path: "backup")
-        let output = home.url.appending(path: "recovered")
-        let archive = try BackupEncryption.create(passphrase: "real passphrase").seal(Data())
+    @Test func aWrongRecoveryKeyDoesNotWriteFiles() throws {
+        let vault = try RecoverTests().makeVault(sizes: [12])
+        vault.store.database.close()
+        let source = vault.home.url.appending(path: "backup")
+        let output = vault.home.url.appending(path: "recovered")
+        let snapshot = try Data(contentsOf: vault.home.paths.databaseFile)
+        let archive = try BackupEncryption.seal(snapshot, recipient: vault.key.publicKeys)
         try archive.write(to: source)
+        let wrongKey = try RecoveryKey.generate()
 
-        #expect(throws: ClientError.failure(BackupEncryptionError.authenticationFailed.localizedDescription)) {
-            try BackupRestore.extract(from: source, to: output, passphrase: { "wrong passphrase" }, recoveryKey: {
-                Issue.record("Unexpected recovery key prompt")
-                return try RecoveryKey.generate()
-            })
+        #expect(throws: ClientError.self) {
+            try BackupRestore.preview(from: source, key: wrongKey)
+        }
+        #expect(throws: ClientError.self) {
+            try BackupRestore.extract(from: source, to: output, recoveryKey: { wrongKey })
         }
         #expect(!FileManager.default.fileExists(atPath: output.path(percentEncoded: false)))
     }

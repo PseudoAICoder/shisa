@@ -1,34 +1,46 @@
 # Automatic vault backups
 
-## Turn on backups
+## Setup
 
-Use one Settings page. Offer iCloud Drive and Choose Another Folder. Use the system folder picker and suggest Shisa Backups. If iCloud Drive is unavailable, offer Open iCloud Settings. Keep the local option available. Verify that shisad can write after the app closes and after login.
+After recovery key confirmation and before Notifications, offer automatic backups. **Set Up Later** skips this step. The same controls are available in Settings. Existing users can use Settings without repeating setup.
 
-Ask once. Leave both choices unselected until the user picks one. Show the recovery requirements under each choice.
+Choose a folder in iCloud Drive or another existing folder. Suggest Shisa Backups. If iCloud Drive is unavailable, offer Open iCloud Settings. Shisa uses ordinary files and no private iCloud container.
 
-- **File contents only** keeps the existing vault encryption. Names, paths, groups, and timestamps remain readable.
-- **Entire backup** also hides internal metadata. Recommend this for iCloud Drive. Show the passphrase and confirmation fields only for this choice. Explain that the outer filename, size, and date remain visible. Losing the passphrase prevents recovery even with the recovery key.
+Shisa encrypts every backup with the vault recovery public keys. Keep the recovery key separate from the backups. Optionally paste the saved key into a hidden field to verify it. The client derives both public keys and sends only those to the daemon. A mismatch stops setup before it writes a backup or changes settings. Verification does not prove that a user will still have the key later.
 
-Keep the button disabled until the destination and protection settings are valid. Use **Turn On and Back Up Now**. Keep setup available if the first save fails. Show the cause and a retry action.
+Approve the destination and save the first backup. Show any error and keep setup available for retry.
 
 ## Daily use
 
-Replace setup with the destination, protection, newest backup date in the folder, Show in Finder, and Back Up Now. Label the date “Newest backup in this folder.” For iCloud Drive, put “Check upload in Finder” beside it. Never infer remote availability from a local save. Use separate views for setup, status, and restore. macOS handles sync. Use no private container. Put change folder, protection, and turn off in Settings. Leave existing files alone when settings change.
+The daemon works when the app is closed. After a vault change, save after five quiet minutes or one hour of continuous changes. Skip unchanged data. Retry after destination failure. Check for unsaved changes after a restart. Never substitute a different folder. Do not write into a watched folder, the vault folder, or the mount point.
 
-shisad runs without the GUI. Save after five quiet minutes or one hour of continuous changes. Skip unchanged data. Retry after restart or destination failure. Never substitute another folder. Let users manage files in Finder. Keep all by default to avoid synchronized deletions.
+Show the destination, newest backup in the folder, Show in Finder, Back Up Now, Change Folder, and Turn Off Backups. Changing or disabling the destination preserves existing copies. Users manage their own backup history. A successful local save does not confirm an iCloud upload. Check upload progress in Finder.
 
 ## Recovery
 
-On a new Mac, choose Restore from Backup and select the backup folder in the system picker. Alternatively, open one backup file directly. Show dates and suggest the newest recognized backup for the chosen source when available. Allow an older copy. Use distinct native controls for paths, fields, and actions. Indent the recovery requirements under each protection choice. Wait for download if necessary. Detect the format. For an entire encrypted backup, ask for the backup passphrase first. Both formats require the vault recovery key to recover contents. Validate before import. Preview files and versions and confirm conflicts. Create fresh device credentials. Preserve the original backup.
+Open **Restore from Backup** in Settings or during vault creation. Select a backup or a folder and choose the dated copy. Enter the original vault recovery key. Preview names and version counts. Restore to a new, private folder. Existing files and the active vault stay unchanged.
 
-## Implementation
+The output contains ordinary unencrypted files. Deleted files, previous versions, and files without links have separate directories. Use Create Vault to make new device credentials on a replacement Mac. Protect the recovered files that you want in the new vault. Recovery does not recreate approvals or file links automatically.
 
-Use the SQLite online backup API and validate the standalone snapshot. Publish a unique file atomically. Keep plaintext staging outside synced folders. Standard files use .sqlite. For .shisabackup, encrypt the snapshot with a fresh authenticated encryption key. Wrap it with a dedicated public key. Include the passphrase-protected private key and versioned derivation parameters in each file. Retain no passphrase or plaintext private key. Changing a passphrase starts a new backup immediately. Older files still require the old passphrase.
+## CLI
 
-Both clients use the authenticated daemon interface. Support shisa backup enable --destination PATH with an explicit protection choice, status, now, list, disable, and restore FILE. Prompt securely for secrets. Support restore before vault creation.
+Run these commands in a terminal. The destination folder must exist. Omit `--verify-key` to enable backups without entering a key.
 
-## CLI flow
+```sh
+shisa backup enable --destination ~/Backups --verify-key
+shisa backup status
+shisa backup now
+shisa backup list
+shisa backup restore "$backup" --output ~/Recovered
+shisa backup disable
+```
 
-Run `shisa backup enable --destination PATH --protection contents` or select `--protection entire`. Explain visible metadata and recovery requirements in help. For entire backups, ask for the passphrase twice without echo. Never accept secrets as command arguments. Save immediately and report the local result. Repeat enable to change settings.
+Set `backup` to the path of the selected file. Restore works offline, without a running daemon or an existing vault. Enter secrets only at the hidden prompt.
 
-Use `shisa backup status`, `shisa backup now`, `shisa backup list`, and `shisa backup disable`. Disabling stops future saves and preserves files. Use `shisa backup restore FILE --output DIRECTORY` for offline recovery to a new directory. Warn that extracted files are plaintext. Support recovery without a running daemon or an existing vault.
+## File format and security
+
+The daemon copies the live database with the SQLite online backup API. It checks the copy, verifies the recipient records with the vault integrity key, and compares them with the open vault. It stages the database outside the destination. It publishes each completed file with an exclusive rename.
+
+Each version 2 archive contains the SHISABACKUP marker, version byte, ML-KEM-1024 encapsulation, ephemeral X25519 public key, wrapped random 256-bit key, and AES-GCM encrypted database. Shisa uses its existing recovery wrapping method with a separate backup context. The complete header is authenticated. The file name, size, and date remain visible.
+
+The recovery key unlocks both layers. An independent passphrase would provide an additional barrier if the recovery key leaked. It would also prevent recovery if the user lost either secret. This design favors one offline recovery key. The unreleased passphrase prototype is incompatible. Standalone SQLite recovery remains available.

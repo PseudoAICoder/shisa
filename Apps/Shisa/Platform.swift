@@ -92,7 +92,7 @@ final class Platform: AppPlatform {
         panel.resolvesAliases = false
         panel.treatsFilePackagesAsDirectories = true
         panel.directoryURL = URL(filePath: NSHomeDirectory())
-        return await choose(in: panel)
+        return await choose(in: panel, attachedTo: windows?.mainWindow)
     }
 
     private static var iCloudDriveRoot: URL {
@@ -105,13 +105,13 @@ final class Platform: AppPlatform {
     }
 
     func isInICloudDrive(_ folder: URL) -> Bool {
-        folder.standardizedFileURL.pathComponents.starts(with: Self.iCloudDriveRoot.pathComponents)
-            || FileManager.default.isUbiquitousItem(at: folder)
+        folder.resolvingSymlinksInPath().standardizedFileURL.pathComponents
+            .starts(with: Self.iCloudDriveRoot.resolvingSymlinksInPath().standardizedFileURL.pathComponents)
     }
 
     func chooseBackupFolder(startingAt folder: URL?) async -> URL? {
         let panel = NSOpenPanel()
-        panel.message = "Choose a folder for your backups. Shisa Backups is the suggested name."
+        panel.message = "Choose or create a folder for your encrypted vault backups."
         panel.prompt = "Choose Folder"
         panel.canChooseFiles = false
         panel.canChooseDirectories = true
@@ -120,11 +120,11 @@ final class Platform: AppPlatform {
         let start = folder ?? FileManager.default.homeDirectoryForCurrentUser
         let suggested = start.appending(path: "Shisa Backups", directoryHint: .isDirectory)
         panel.directoryURL = (try? suggested.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true ? suggested : start
-        return await choose(in: panel)
+        return await choose(in: panel, attachedTo: NSApp.keyWindow)
     }
 
-    private func choose(in panel: NSOpenPanel) async -> URL? {
-        let answer = if let window = windows?.mainWindow { await panel.beginSheetModal(for: window) } else { await panel.begin() }
+    private func choose(in panel: NSOpenPanel, attachedTo window: NSWindow?) async -> URL? {
+        let answer = if let window { await panel.beginSheetModal(for: window) } else { await panel.begin() }
         return answer == .OK ? panel.url : nil
     }
 

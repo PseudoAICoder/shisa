@@ -5,12 +5,12 @@ import ShisaCore
 
 struct BackupCommand: DocumentedCommand {
     static let doc = CommandDoc(
-        details: ["Use the recovery key to read file contents from either backup format. Entire backups also require the backup passphrase."],
+        details: ["New backups encrypt file contents and vault metadata. Use the vault recovery key to restore files."],
         changes: "see each subcommand.",
         daemon: .optional("required for backup management. Restore works offline."),
         examples: [
             Example(command: "shisa backup status", result: "Show the backup settings and the newest backup in the folder."),
-            Example(command: "shisa backup restore saved.sqlite --output recovered", result: "Extract the files from a backup."),
+            Example(command: "shisa backup restore saved.shisabackup --output recovered", result: "Extract the files from a backup."),
         ],
         exits: Standard.daemonExits + [.denied, .notFound, .conflict, .needsTerminal])
 
@@ -24,22 +24,16 @@ struct BackupCommand: DocumentedCommand {
 }
 
 struct BackupEnableCommand: VaultCommand {
-    enum Protection: String, ExpressibleByArgument, CaseIterable {
-        case contents
-        case entire
-    }
-
     static let doc = CommandDoc(
         details: [
-            "With contents protection, file contents stay encrypted. Names, paths, groups, and timestamps remain readable. To recover the files, enter the vault recovery key.",
-            "With entire protection, the backup passphrase also protects the metadata inside each backup. The backup filename, size, and date remain visible. To recover the files, enter the backup passphrase and the vault recovery key.",
-            "Run enable again to change the settings. Keep the passphrase for each backup you want to recover.",
+            "Backups encrypt file contents and vault metadata. The backup filename, size, and date are visible.",
+            "Keep your vault recovery key. Use --verify-key to check that your saved recovery key matches this vault.",
         ],
-        changes: "sets the backup destination and protection, turns on automatic backups, and saves a backup now.",
-        person: PersonStep(action: "Approve with Touch ID. For entire protection, enter the backup passphrase twice in a terminal.", enforcedBy: "Touch ID and the hidden passphrase prompt"),
+        changes: "sets the backup destination, turns on automatic backups, and saves a backup now.",
+        person: PersonStep(action: "Approve with Touch ID. With --verify-key, enter the vault recovery key yourself.", enforcedBy: "Touch ID and an optional hidden terminal prompt"),
         examples: [
-            Example(command: "shisa backup enable --destination ~/Backups --protection contents", result: "Back up to an existing folder with encrypted contents."),
-            Example(command: "shisa backup enable --destination ~/Backups --protection entire", result: "Back up to an existing folder with encrypted contents and metadata."),
+            Example(command: "shisa backup enable --destination ~/Backups", result: "Back up to an existing folder."),
+            Example(command: "shisa backup enable --destination ~/Backups --verify-key", result: "Check your recovery key and turn on automatic backups."),
         ],
         exits: Standard.daemonExits + [.denied, .needsTerminal])
 
@@ -50,23 +44,12 @@ struct BackupEnableCommand: VaultCommand {
     )
 
     @Option(help: ArgumentHelp("An existing folder for backups.", valueName: "path")) var destination: String
-    @Option(help: "Protect file contents with contents or protect the entire backup with entire.") var protection: Protection
+    @Flag(help: "Check your saved recovery key at a hidden terminal prompt.") var verifyKey = false
 
     func run(using client: VaultClient) throws {
-        let encryption = try protection == .entire ? Self.makeEncryption() : nil
+        let verification = try verifyKey ? SecretPrompt.recoveryKey().publicKeys : nil
         let destinationPath = client.url(destination).path(percentEncoded: false)
-        try BackupText.printSaved(client.backup(.enable(destination: destinationPath, encryption: encryption)))
-    }
-
-    private static func makeEncryption() throws -> BackupEncryption {
-        let passphrase = try SecretPrompt.backupPassphrase()
-        let confirmation = try SecretPrompt.backupPassphrase(confirmation: true)
-        guard passphrase == confirmation else { throw ClientError.usage("the backup passphrases do not match") }
-        do {
-            return try BackupEncryption.create(passphrase: passphrase)
-        } catch {
-            throw ClientError.failure(error.localizedDescription)
-        }
+        try BackupText.printSaved(client.backup(.enable(destination: destinationPath, verification: verification)))
     }
 }
 
@@ -89,10 +72,10 @@ struct BackupStatusCommand: VaultCommand {
             return
         }
         Console.out("Destination: \(destination)")
-        Console.out("Protection: \(report.encrypted ? "Entire backup" : "File contents only")")
+        Console.out("Protection: File contents and vault metadata")
         if let newest = report.files.first {
             Console.out("Newest backup in this folder: \(BackupText.describe(newest))")
-            Console.out(BackupText.uploadReminder)
+            Console.out(BackupUpload.check(URL(filePath: newest))?.rawValue ?? BackupText.uploadReminder)
         } else {
             Console.out("No backups found in this folder.")
         }
@@ -176,6 +159,6 @@ private enum BackupText {
         if let failure = report.failure { throw ClientError.failure(failure) }
         guard let path = report.files.first else { throw ClientError.failure("no new backup found") }
         Console.out("Saved backup to \(path)")
-        Console.out(uploadReminder)
+        Console.out(BackupUpload.check(URL(filePath: path))?.rawValue ?? uploadReminder)
     }
 }

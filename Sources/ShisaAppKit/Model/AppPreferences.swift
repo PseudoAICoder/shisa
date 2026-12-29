@@ -16,6 +16,7 @@ public final class AppPreferences {
     private enum Key: String {
         case recoveryKeyMark = "RecoveryKeyMark"
         case setupFinished = "SetupFinished"
+        case completedBackupStep = "CompletedBackupStep"
         case showsMenuBarIcon = "ShowsMenuBarIcon"
         case eventCursor = "EventCursorV6"
         case lastUpdateResult = "LastUpdateResult"
@@ -37,6 +38,11 @@ public final class AppPreferences {
     public var setupFinished: Bool {
         get { defaults.bool(forKey: Key.setupFinished.rawValue) }
         set { defaults.set(newValue, forKey: Key.setupFinished.rawValue) }
+    }
+
+    var completedBackupStep: Bool {
+        get { defaults.bool(forKey: Key.completedBackupStep.rawValue) }
+        set { defaults.set(newValue, forKey: Key.completedBackupStep.rawValue) }
     }
 
     /// Off until the user turns it on.

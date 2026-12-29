@@ -5,59 +5,36 @@ struct BackupSettingsView: View {
     let model: BackupSettingsModel
     let platform: any AppPlatform
 
-    @State private var iCloudDrive: URL?
     @State private var isEditing = false
     @State private var confirmsTurnOff = false
 
     var body: some View {
         Section("Vault backups") {
-            if let status = model.status {
-                if let folder = status.folder, !isEditing {
-                    statusRows(status, folder: folder)
-                } else {
-                    BackupSetupView(model: model, platform: platform, iCloudDrive: iCloudDrive,
-                                    folder: status.folder, protection: status.folder.map { _ in .init(encrypted: status.report.encrypted) }) {
-                        model.clearActionFailure()
-                        isEditing = false
-                    }
-                }
+            if let status = model.status, let folder = status.folder, !isEditing {
+                statusRows(status, folder: folder)
+            } else if model.status != nil {
+                BackupSetupView(model: model, platform: platform, folder: model.status?.folder,
+                                cancelTitle: isEditing ? "Cancel" : nil, cancel: closeEditor, saved: closeEditor)
             } else if model.statusFailure == nil {
-                HStack {
-                    ProgressView().controlSize(.small)
-                    Text("Loading backup settings…")
-                }
+                BackupProgress(text: "Loading backup settings…")
             }
-
-            if let work = model.work {
-                HStack {
-                    ProgressView().controlSize(.small)
-                    Text(work)
-                }
-            }
-            if let failure = model.actionFailure ?? model.status?.report.failure {
-                Text(failure).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            }
-            if let failure = model.statusFailure {
-                Text(failure).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                Button("Refresh Backup Status") { Task { await model.refresh() } }
-                    .disabled(model.isWorking)
-            }
+            BackupFeedback(model: model)
+            RestoreBackupButton(platform: platform)
         }
         .task {
-            iCloudDrive = platform.iCloudDriveFolder
             repeat {
                 await model.refresh()
             } while (try? await Task.sleep(for: .seconds(30))) != nil
         }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
-            iCloudDrive = platform.iCloudDriveFolder
             Task { await model.refresh() }
         }
     }
 
     @ViewBuilder private func statusRows(_ status: BackupFolderStatus, folder: URL) -> some View {
+        let usesICloudDrive = status.upload != nil || platform.isInICloudDrive(folder)
         LabeledContent("Destination") { BackupPathText(folder: folder) }
-        LabeledContent("Protection", value: BackupProtection(encrypted: status.report.encrypted).title)
+        LabeledContent("Protection", value: "Entire backup encrypted")
         LabeledContent("Newest backup in this folder") {
             VStack(alignment: .trailing, spacing: 4) {
                 if let date = status.newestDate {
@@ -65,11 +42,21 @@ struct BackupSettingsView: View {
                 } else {
                     Text(status.newest == nil ? "No backup found" : "Date unavailable")
                 }
-                if let newest = status.newest, platform.isInICloudDrive(folder) {
-                    Button("Check upload in Finder") { platform.reveal(newest) }
+                if usesICloudDrive, let newest = status.newest {
+                    Button("Check Upload in Finder") { platform.reveal(newest) }
                 }
             }
         }
+        if usesICloudDrive {
+            Text(status.upload?.rawValue ?? "This date is for the copy on this Mac. Check the upload status in Finder.")
+                .font(.callout)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        Text("Keep the vault recovery key separate from the backups. You need it to restore your files.")
+            .font(.callout)
+            .foregroundStyle(.secondary)
+            .fixedSize(horizontal: false, vertical: true)
         HStack {
             Button("Show in Finder") { platform.open(folder) }
             Spacer()
@@ -78,7 +65,7 @@ struct BackupSettingsView: View {
                 .disabled(model.isWorking)
         }
         HStack {
-            Button("Change Folder or Protection…") {
+            Button("Change Folder…") {
                 model.clearActionFailure()
                 isEditing = true
             }
@@ -93,149 +80,160 @@ struct BackupSettingsView: View {
         }
         .disabled(model.isWorking)
     }
+
+    private func closeEditor() {
+        model.clearActionFailure()
+        isEditing = false
+    }
 }
 
-private enum BackupProtection: CaseIterable {
-    case contents
-    case entire
+struct BackupWizardStep: View {
+    let model: BackupSettingsModel
+    let platform: any AppPlatform
+    let complete: () -> Void
 
-    init(encrypted: Bool) { self = encrypted ? .entire : .contents }
-
-    var title: String {
-        switch self {
-        case .contents: "File contents only"
-        case .entire: "Entire backup"
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 12) {
+                if let folder = model.status?.folder {
+                    Text("Automatic vault backups are on.")
+                    LabeledContent("Destination") { BackupPathText(folder: folder) }
+                    Button("Continue", action: complete).keyboardShortcut(.defaultAction)
+                } else {
+                    BackupSetupView(model: model, platform: platform, folder: nil, cancelTitle: "Set Up Later",
+                                    cancel: complete, saved: complete)
+                }
+                BackupFeedback(model: model)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
-    }
-
-    var detail: String {
-        switch self {
-        case .contents:
-            "Keeps the vault encryption. File names, paths, groups, and dates stay visible. You need the vault recovery key to recover files."
-        case .entire:
-            "Also hides file names, paths, groups, and dates inside the backup. The backup file’s name, size, and date stay visible. You need both the backup passphrase and the vault recovery key to recover files."
-        }
+        .task { await model.refresh() }
     }
 }
 
 private struct BackupSetupView: View {
     let model: BackupSettingsModel
     let platform: any AppPlatform
-    let iCloudDrive: URL?
     let isEditing: Bool
-    let close: () -> Void
+    let cancelTitle: String?
+    let cancel: () -> Void
+    let saved: () -> Void
 
     @State private var folder: URL?
-    @State private var protection: BackupProtection?
-    @State private var passphrase = ""
-    @State private var confirmation = ""
+    @State private var iCloudDrive: URL?
+    @State private var recoveryKey = ""
+    @State private var verifiesRecoveryKey = false
+    @State private var isChoosingFolder = false
 
-    init(model: BackupSettingsModel, platform: any AppPlatform, iCloudDrive: URL?, folder: URL?,
-         protection: BackupProtection?, close: @escaping () -> Void) {
+    init(model: BackupSettingsModel, platform: any AppPlatform, folder: URL?, cancelTitle: String?,
+         cancel: @escaping () -> Void, saved: @escaping () -> Void) {
         self.model = model
         self.platform = platform
-        self.iCloudDrive = iCloudDrive
         self.isEditing = folder != nil
-        self.close = close
+        self.cancelTitle = cancelTitle
+        self.cancel = cancel
+        self.saved = saved
         _folder = State(initialValue: folder)
-        _protection = State(initialValue: protection)
-    }
-
-    private var canSave: Bool {
-        guard folder != nil, let protection else { return false }
-        return protection == .contents || (!passphrase.isEmpty && passphrase == confirmation)
     }
 
     var body: some View {
         Group {
+            Text("Shisa encrypts the entire backup. Keep your vault recovery key in a separate place. You need it to restore your files.")
+                .fixedSize(horizontal: false, vertical: true)
             LabeledContent("Destination") {
                 if let folder { BackupPathText(folder: folder) }
                 else { Text("Choose a folder").foregroundStyle(.secondary) }
             }
             HStack {
                 if let iCloudDrive {
-                    Button("iCloud Drive…") { choose(startingAt: iCloudDrive) }
+                    Button("Choose iCloud Drive Folder…") { choose(startingAt: iCloudDrive) }
                 } else {
                     Button("Open iCloud Settings", action: platform.openICloudSettings)
                 }
                 Button("Choose Another Folder…") { choose(startingAt: folder) }
             }
-            VStack(alignment: .leading, spacing: 10) {
-                Text("Protection").font(.headline)
-                ForEach(BackupProtection.allCases, id: \.self) { choice in
-                    protectionChoice(choice)
+            Text(iCloudDrive == nil
+                 ? "To use iCloud Drive, turn on Sync this Mac in iCloud settings. You can also choose a folder on an external drive."
+                 : "In iCloud Drive, select or create a folder such as Shisa Backups. macOS uploads the backup files.")
+                .font(.callout)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            Toggle("Check that my recovery key matches this vault", isOn: $verifiesRecoveryKey)
+                .onChange(of: verifiesRecoveryKey) { _, verifies in
+                    if !verifies { recoveryKey = "" }
                 }
-            }
-            if protection == .entire {
-                SecureField("Backup passphrase", text: $passphrase)
-                SecureField("Confirm passphrase", text: $confirmation)
-                if isEditing {
-                    Text("Keep the passphrases for earlier backups.").foregroundStyle(.secondary)
-                }
-                if !confirmation.isEmpty, passphrase != confirmation {
-                    Text("The passphrases must match.").foregroundStyle(.red)
-                }
+            if verifiesRecoveryKey {
+                SecureField("Recovery key", text: $recoveryKey)
+                    .textFieldStyle(.roundedBorder)
+                    .autocorrectionDisabled()
+                    .writingToolsBehavior(.disabled)
             }
             HStack {
                 Spacer()
-                if isEditing { Button("Cancel", action: close) }
-                Button(saveTitle, action: save)
-                    .buttonStyle(.borderedProminent)
-                    .disabled(!canSave)
-            }
-        }
-        .disabled(model.isWorking)
-    }
-
-    private var saveTitle: String {
-        if model.actionFailure != nil { return "Try Again" }
-        return isEditing ? "Save Changes and Back Up Now" : "Turn On and Back Up Now"
-    }
-
-    private func protectionChoice(_ choice: BackupProtection) -> some View {
-        let selected = protection == choice
-        return Button {
-            protection = choice
-            if choice == .contents { clearPassphrases() }
-        } label: {
-            HStack(alignment: .top, spacing: 8) {
-                Image(systemName: selected ? "largecircle.fill.circle" : "circle")
-                    .foregroundStyle(selected ? Color.accentColor : .secondary)
-                    .accessibilityHidden(true)
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(choice.title)
-                    if choice == .entire, let folder, platform.isInICloudDrive(folder) {
-                        Text("Recommended for iCloud Drive").font(.callout).foregroundStyle(.secondary)
+                if let cancelTitle {
+                    Button(cancelTitle) {
+                        model.clearActionFailure()
+                        cancel()
                     }
-                    Text(choice.detail).font(.callout).foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
                 }
+                Button(isEditing ? "Save and Back Up Now" : "Turn On and Back Up Now", action: save)
+                    .buttonStyle(.borderedProminent)
+                    .disabled(folder == nil || (verifiesRecoveryKey && recoveryKey.isEmpty))
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .contentShape(.rect)
         }
-        .buttonStyle(.plain)
-        .accessibilityAddTraits(selected ? .isSelected : [])
+        .disabled(model.isWorking || isChoosingFolder)
+        .onAppear { iCloudDrive = platform.iCloudDriveFolder }
+        .onDisappear { recoveryKey = "" }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            iCloudDrive = platform.iCloudDriveFolder
+        }
     }
 
     private func choose(startingAt start: URL?) {
+        isChoosingFolder = true
         Task {
-            if let selected = await platform.chooseBackupFolder(startingAt: start) { folder = selected }
+            defer { isChoosingFolder = false }
+            if let selected = await platform.chooseBackupFolder(startingAt: start) {
+                model.clearActionFailure()
+                folder = selected
+            }
         }
     }
 
     private func save() {
-        guard canSave, let folder else { return }
-        let secret = protection == .entire ? passphrase : nil
-        clearPassphrases()
+        guard let folder, !model.isWorking else { return }
+        let secret = verifiesRecoveryKey ? recoveryKey : nil
+        recoveryKey = ""
         Task {
-            if await model.enable(folder: folder, passphrase: secret) { close() }
+            if await model.enable(folder: folder, recoveryKey: secret) { saved() }
         }
     }
+}
 
-    private func clearPassphrases() {
-        passphrase = ""
-        confirmation = ""
+private struct BackupFeedback: View {
+    let model: BackupSettingsModel
+
+    var body: some View {
+        if let work = model.work { BackupProgress(text: work) }
+        if let failure = model.actionFailure ?? model.status?.report.failure {
+            Text(failure).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        }
+        if let failure = model.statusFailure {
+            Text(failure).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            Button("Refresh Backup Status") { Task { await model.refresh() } }
+                .disabled(model.isWorking)
+        }
+    }
+}
+
+private struct BackupProgress: View {
+    let text: String
+
+    var body: some View {
+        HStack {
+            ProgressView().controlSize(.small)
+            Text(text)
+        }
     }
 }
 
