@@ -339,7 +339,9 @@ extension Integration {
         }
 
         @Test func stopRestartAndStaleMount() async throws {
-            let vault = try TestVault.make(sizes: [116], config: quickConfig())
+            let marker = "synthetic-vault-content-\(UUID().uuidString)"
+            let content = Data(marker.utf8)
+            let vault = try TestVault.make(sizes: [content.count], config: quickConfig()) { _ in content }
             try vault.requireServing()
             let file = vault.files[0]
             #expect(await read(file.path).data == file.content)
@@ -348,7 +350,7 @@ extension Integration {
             #expect(holder >= 0, "a client keeps the file open across the stop")
             defer { if holder >= 0 { close(holder) } }
             vault.session.bootOut()
-            #expect(PosixFile.preadError(holder, at: 100, count: 1) != 0, "the held handle no longer reads after the stop")
+            #expect(PosixFile.preadError(holder, at: 5, count: 1) != 0, "the held handle no longer reads after the stop")
             #expect(!vault.session.isMounted)
             #expect(PosixFile.readAll(file.path).error == ENOENT)
             #expect(vault.audit().contains { $0["event"] == .string("grant_end") && $0["reason"] == .string("daemon_stop") })
@@ -359,13 +361,24 @@ extension Integration {
             #expect(await read(file.path).data == file.content)
             #expect(vault.auditCount(.prompt) == 2, "grants do not survive a restart")
 
+            let crashedAt = Date()
             let killed = DebugApp.pid
-            kill(killed, SIGKILL)
-            _ = Harness.poll(timeout: 10) { kill(killed, 0) != 0 }
+            try #require(killed > 0)
+            try #require(kill(killed, SIGKILL) == 0)
+            try #require(Harness.poll(timeout: 10) { kill(killed, 0) != 0 })
             vault.session.restart()
             try vault.requireServing()
+            #expect(DebugApp.pid != killed)
             let afterKill = await read(file.path)
-            #expect(afterKill.data == file.content, "the new daemon serves after a SIGKILL: errno \(afterKill.error)")
+            #expect(afterKill.data == content, "the new daemon serves after a SIGKILL: errno \(afterKill.error)")
+            #expect(vault.auditCount(.prompt) == 3, "the grant does not survive a crash")
+            try #require(DaemonLog.waitFor("serving ", since: crashedAt))
+            let log = vault.daemonLog
+            let audit = try Data(contentsOf: vault.paths.auditLog)
+            for text in [marker, content.base64EncodedString()] {
+                #expect(!log.contains(text))
+                #expect(audit.range(of: Data(text.utf8)) == nil)
+            }
         }
 
         @Test func retryModeAfterReload() async throws {

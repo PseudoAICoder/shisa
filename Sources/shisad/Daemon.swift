@@ -26,11 +26,12 @@ public enum Daemon {
     static let lockedRetrySeconds: TimeInterval = 60
 
     public static func run() -> Int32 {
-        #if DEBUG
-        if let status = TestKeychainItems.run(CommandLine.arguments) { return status }
-        #endif
-        let environment = ProcessInfo.processInfo.environment
         do {
+            try MemoryStartup.prepare()
+            #if DEBUG
+            if let status = TestKeychainItems.run(CommandLine.arguments) { return status }
+            #endif
+            let environment = ProcessInfo.processInfo.environment
             guard let home = environment["HOME"], home.hasPrefix("/") else {
                 throw StartupError(description: "HOME must be an absolute path")
             }
