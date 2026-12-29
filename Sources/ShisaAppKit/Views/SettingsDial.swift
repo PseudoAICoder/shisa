@@ -224,19 +224,12 @@ struct SettingsDial: NSViewRepresentable {
             let frame = focusRingMaskBounds
             let bezel = NSBezierPath(roundedRect: frame, xRadius: 4, yRadius: 4)
             let isLight = effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .aqua
-            let fill = isLight ? NSColor(srgbRed: 0.85, green: 0.85, blue: 0.85, alpha: 1) : .controlBackgroundColor
-            fill.setFill()
+            let gray: CGFloat = isLight ? 0.85 : 0.105
+            NSColor(srgbRed: gray, green: gray, blue: gray, alpha: 1).setFill()
+            bezel.lineWidth = 0.5
             bezel.fill()
             NSGraphicsContext.saveGraphicsState()
             bezel.addClip()
-            if isLight {
-                bezel.lineWidth = 0.5
-            } else {
-                let shadow = NSColor.black.withAlphaComponent(0.32)
-                let light = NSColor.white.withAlphaComponent(0.035)
-                NSGradient(colors: [shadow, .clear, .clear, .clear, shadow])?.draw(in: frame, angle: 0)
-                NSGradient(colors: [NSColor.black.withAlphaComponent(0.10), .clear, light])?.draw(in: frame, angle: 90)
-            }
 
             let radius = frame.width / 2
             let step: CGFloat = 6 / radius
