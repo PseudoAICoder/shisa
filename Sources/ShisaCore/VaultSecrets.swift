@@ -27,6 +27,9 @@ public protocol SecretItemStore: Sendable {
     func read(service: String, account: String) throws -> Data?
     func add(service: String, account: String, data: Data) throws
     func delete(service: String, account: String) throws
+    func contains(service: String, account: String) throws -> Bool
+    func readIntegrityKey(service: String) throws -> SymmetricKey?
+    func addIntegrityKey(_ key: SymmetricKey, service: String) throws
 }
 
 /// The service names of the vault's items (install spec 7.1, 7.3).
@@ -61,7 +64,6 @@ public struct DeviceKeyBlobs: Equatable, Sendable {
 public enum VaultSecretItem: CaseIterable, Sendable {
     case deviceMLKEM
     case deviceP256
-    case integrity
 }
 
 /// The vault's secret items: the two device key blobs and the 32-byte integrity key.
@@ -91,9 +93,7 @@ public struct VaultSecrets: Sendable {
         do {
             try store.add(service: names.deviceKeyService, account: SecretItemNames.mlkemAccount, data: deviceKey.mlkem)
             try store.add(service: names.deviceKeyService, account: SecretItemNames.p256Account, data: deviceKey.p256)
-            try integrityKey.withUnsafeBytes { bytes in
-                try store.add(service: names.integrityKeyService, account: SecretItemNames.integrityAccount, data: Data(bytes))
-            }
+            try addIntegrityKey(integrityKey)
         } catch {
             try? removeAll()
             throw error
@@ -102,12 +102,18 @@ public struct VaultSecrets: Sendable {
     }
 
     public func integrityKey() throws -> SymmetricKey {
-        var data = try require(service: names.integrityKeyService, account: SecretItemNames.integrityAccount)
-        defer { data.zeroAndClear() }
-        guard data.count == Self.integrityKeyByteCount else {
-            throw SecretItemError.malformed(service: names.integrityKeyService, account: SecretItemNames.integrityAccount)
+        guard let key = try optionalIntegrityKey() else {
+            throw SecretItemError.notFound(service: names.integrityKeyService, account: SecretItemNames.integrityAccount)
         }
-        return SymmetricKey(data: data)
+        return key
+    }
+
+    func addIntegrityKey(_ key: SymmetricKey) throws {
+        try store.addIntegrityKey(key, service: names.integrityKeyService)
+    }
+
+    func deleteIntegrityKey() throws {
+        try store.delete(service: names.integrityKeyService, account: SecretItemNames.integrityAccount)
     }
 
     public func deviceKeyBlobs() throws -> DeviceKeyBlobs {
@@ -119,7 +125,7 @@ public struct VaultSecrets: Sendable {
 
     /// True when any of the vault's items exists, also one left by a vault whose store is gone.
     public func hasAnyItem() throws -> Bool {
-        for item in items where try store.read(service: item.service, account: item.account) != nil {
+        for item in items where try store.contains(service: item.service, account: item.account) {
             return true
         }
         return false
@@ -133,7 +139,6 @@ public struct VaultSecrets: Sendable {
         switch item {
         case .deviceMLKEM: (names.deviceKeyService, SecretItemNames.mlkemAccount)
         case .deviceP256: (names.deviceKeyService, SecretItemNames.p256Account)
-        case .integrity: (names.integrityKeyService, SecretItemNames.integrityAccount)
         }
     }
 
@@ -156,8 +161,7 @@ public struct VaultSecrets: Sendable {
 
     /// The integrity key, or nil when the item does not exist.
     public func optionalIntegrityKey() throws -> SymmetricKey? {
-        guard try read(.integrity) != nil else { return nil }
-        return try integrityKey()
+        try store.readIntegrityKey(service: names.integrityKeyService)
     }
 
     private func require(service: String, account: String) throws -> Data {
@@ -169,6 +173,29 @@ public struct VaultSecrets: Sendable {
 }
 
 #if DEBUG
+/// Software test vaults use plain key bytes in memory or in a temporary folder.
+public protocol TestSecretItemStore: SecretItemStore {}
+
+extension TestSecretItemStore {
+    public func contains(service: String, account: String) throws -> Bool {
+        try read(service: service, account: account) != nil
+    }
+
+    public func readIntegrityKey(service: String) throws -> SymmetricKey? {
+        let account = SecretItemNames.integrityAccount
+        guard var data = try read(service: service, account: account) else { return nil }
+        defer { data.zeroAndClear() }
+        guard data.count == VaultSecrets.integrityKeyByteCount else {
+            throw SecretItemError.malformed(service: service, account: account)
+        }
+        return SymmetricKey(data: data)
+    }
+
+    public func addIntegrityKey(_ key: SymmetricKey, service: String) throws {
+        try key.withUnsafeBytes { try add(service: service, account: SecretItemNames.integrityAccount, data: Data($0)) }
+    }
+}
+
 /// The folder of a test vault's secret items: beside the software device key file named by `SHISA_TEST_DEVICE_KEY`,
 /// one subfolder for each epoch, in place of the keychain group of that epoch.
 public enum TestSecretItems {
@@ -180,7 +207,7 @@ public enum TestSecretItems {
 }
 
 /// Items in memory, for tests. Never touches the keychain.
-public final class InMemorySecretStore: SecretItemStore {
+public final class InMemorySecretStore: TestSecretItemStore {
     private let items = Mutex<[String: Data]>([:])
 
     public init() {}
@@ -207,7 +234,7 @@ public final class InMemorySecretStore: SecretItemStore {
 
 /// Items as files in one folder, for the debug test mode of the CLI and the daemon, which run as separate processes
 /// without a keychain group. Never touches the keychain.
-public struct FileSecretStore: SecretItemStore {
+public struct FileSecretStore: TestSecretItemStore {
     public let directory: URL
 
     public init(directory: URL) {

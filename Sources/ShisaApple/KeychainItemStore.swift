@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import Security
 import ShisaCore
@@ -74,6 +75,34 @@ public struct KeychainItemStore: SecretItemStore {
         query[kSecAttrSynchronizable as String] = false
         query[kSecValueData as String] = data
         return query
+    }
+
+    public func contains(service: String, account: String) throws -> Bool {
+        let status = SecItemCopyMatching(baseQuery(service: service, account: account) as CFDictionary, nil)
+        if status == errSecItemNotFound { return false }
+        try Self.check(status, service: service, account: account)
+        return true
+    }
+
+    public func addIntegrityKey(_ key: SymmetricKey, service: String) throws {
+        let envelope = IntegrityKeyEnvelope.secureEnclave(group: accessGroup, service: service)
+        do {
+            try add(service: service, account: SecretItemNames.integrityAccount, data: envelope.wrap(key))
+        } catch {
+            if DeviceKey.isLocked(error) { throw SecretItemError.lockedRetryAfterUnlock }
+            throw error
+        }
+    }
+
+    public func readIntegrityKey(service: String) throws -> SymmetricKey? {
+        let account = SecretItemNames.integrityAccount
+        guard var item = try read(service: service, account: account) else { return nil }
+        let envelope = IntegrityKeyEnvelope.secureEnclave(group: accessGroup, service: service)
+        return try envelope.load(&item) { wrapped in
+            let query = baseQuery(service: service, account: account)
+            let status = SecItemUpdate(query as CFDictionary, [kSecValueData as String: wrapped] as CFDictionary)
+            try Self.check(status, service: service, account: account)
+        }
     }
 
     public func read(service: String, account: String) throws -> Data? {

@@ -82,7 +82,7 @@ import Testing
     }
 }
 
-final class FailingSecretStore: SecretItemStore {
+final class FailingSecretStore: TestSecretItemStore {
     let inner = InMemorySecretStore()
     let failOnAdd: Int
     let added = AtomicCounter()
@@ -184,5 +184,70 @@ final class AtomicCounter: Sendable {
         #expect(try VaultSecrets(store: FileSecretStore(directory: store.directory), names: names).integrityKey() == key)
         try secrets.removeAll()
         #expect(try store.read(service: names.deviceKeyService, account: "p256") == nil)
+    }
+}
+
+@Suite struct IntegrityKeyEnvelopeTests {
+    private let service = "test.integrity-key"
+
+    private func envelope(group: String = "test.e1") -> IntegrityKeyEnvelope {
+        IntegrityKeyEnvelope(group: group, service: service, generate: {
+            let key = P256.KeyAgreement.PrivateKey()
+            return (key.rawRepresentation, key.publicKey)
+        }, agree: { blob, peer in
+            try P256.KeyAgreement.PrivateKey(rawRepresentation: blob).sharedSecretFromKeyAgreement(with: peer)
+        })
+    }
+
+    @Test func migrationPreservesTheKeyAndOnlyUpdatesOnce() throws {
+        let key = SymmetricKey(size: .bits256)
+        var legacy = key.withUnsafeBytes { Data($0) }
+        var stored = Data()
+        let migrated = try envelope().load(&legacy) { stored = $0 }
+        #expect(legacy.isEmpty)
+        #expect(migrated == key)
+        #expect(stored.count > VaultSecrets.integrityKeyByteCount)
+        #expect(key.withUnsafeBytes { stored.range(of: Data($0)) } == nil)
+        let reopened = try envelope().load(&stored) { _ in Issue.record("Unexpected second migration") }
+        #expect(reopened == key)
+    }
+
+    @Test func migrationFailureLeavesTheOriginalItemUsable() throws {
+        let key = SymmetricKey(size: .bits256)
+        let original = key.withUnsafeBytes { Data($0) }
+        var item = original
+        #expect(throws: SecretItemError.lockedRetryAfterUnlock) {
+            try envelope().load(&item) { _ in throw SecretItemError.lockedRetryAfterUnlock }
+        }
+        #expect(item.isEmpty)
+        var retry = original
+        let recovered = try envelope().load(&retry) { _ in }
+        #expect(recovered == key)
+    }
+
+    @Test func failedVerificationDoesNotReplaceTheItem() throws {
+        let broken = IntegrityKeyEnvelope(group: "test.e1", service: service, generate: envelope().generate, agree: { _, peer in
+            try P256.KeyAgreement.PrivateKey().sharedSecretFromKeyAgreement(with: peer)
+        })
+        var item = Data(repeating: 9, count: 32)
+        #expect(throws: SecretItemError.malformed(service: service, account: SecretItemNames.integrityAccount)) {
+            try broken.load(&item) { _ in Issue.record("Replaced without verification") }
+        }
+    }
+
+    @Test func epochCopyMustBeWrappedForTheNewGroup() throws {
+        let key = SymmetricKey(size: .bits256)
+        var stored = try envelope().wrap(key)
+        let next = envelope(group: "test.e2")
+        #expect(throws: SecretItemError.malformed(service: service, account: SecretItemNames.integrityAccount)) {
+            try next.load(&stored) { _ in Issue.record("Unexpected migration") }
+        }
+        var copied = try next.wrap(key)
+        let loaded = try next.load(&copied) { _ in Issue.record("Unexpected migration") }
+        #expect(loaded == key)
+        copied[copied.count - 1] ^= 1
+        #expect(throws: SecretItemError.malformed(service: service, account: SecretItemNames.integrityAccount)) {
+            try next.load(&copied) { _ in Issue.record("Replaced damaged item") }
+        }
     }
 }

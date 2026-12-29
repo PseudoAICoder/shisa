@@ -7,7 +7,7 @@ import Testing
 private struct InjectedFailure: Error {}
 
 /// A secret store that fails chosen operations, for failures injected into one step.
-private final class FaultySecretStore: SecretItemStore {
+private final class FaultySecretStore: TestSecretItemStore {
     let inner = InMemorySecretStore()
     let failAdd = Mutex<Set<String>>([])
     let failDelete = Mutex<Bool>(false)
@@ -299,7 +299,7 @@ private final class EpochRig {
 
     @Test func anotherIntegrityKeyInTheNewGroupStopsTheChange() async throws {
         let rig = try EpochRig()
-        try SymmetricKey(size: .bits256).withUnsafeBytes { try rig.newSecrets.add(.integrity, data: Data($0)) }
+        try rig.newSecrets.addIntegrityKey(SymmetricKey(size: .bits256))
         let refusal = await #expect(throws: EpochRefusal.self) { try await rig.change().run() }
         #expect(refusal?.check.detail.hasPrefix("step copy_integrity_key") == true)
         try rig.expectOldStateOpens()
@@ -553,7 +553,7 @@ private struct WrongSecret: HybridDeviceSecret {
 
     @Test func differentIntegrityKeysInTheTwoGroupsKeepTheVaultClosed() async throws {
         let rig = try EpochRig()
-        try SymmetricKey(size: .bits256).withUnsafeBytes { try rig.newSecrets.add(.integrity, data: Data($0)) }
+        try rig.newSecrets.addIntegrityKey(SymmetricKey(size: .bits256))
         let (startup, change) = rig.startup(SecurityEpochs(current: 2, previous: 1))
         await #expect(throws: (any Error).self) { try await startup.prepare(change: change) }
         try rig.expectOldStateOpens()

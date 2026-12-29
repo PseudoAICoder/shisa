@@ -195,7 +195,7 @@ public struct EpochChange: Sendable {
                     throw refuse(.copyIntegrityKey, "the keychain group of epoch \(to) holds another integrity key")
                 }
             } else {
-                try integrityKey.withUnsafeBytes { try newSecrets.add(.integrity, data: Data($0)) }
+                try newSecrets.addIntegrityKey(integrityKey)
                 guard try newSecrets.optionalIntegrityKey() == integrityKey else {
                     throw refuse(.copyIntegrityKey, "the copied integrity key reads back different")
                 }
@@ -413,7 +413,7 @@ public struct EpochChange: Sendable {
             try oldSecrets.delete(.deviceMLKEM)
             try reached(.oldItemHalfDeleted)
             try oldSecrets.delete(.deviceP256)
-            try oldSecrets.delete(.integrity)
+            try oldSecrets.deleteIntegrityKey()
         } catch let stop as InjectedStop {
             throw stop
         } catch {

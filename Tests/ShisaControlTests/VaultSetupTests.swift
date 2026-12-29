@@ -30,7 +30,7 @@ final class SoftwareKeyFactory: DeviceKeyFactory, @unchecked Sendable {
 }
 
 /// Runs `action` at the first new secret item, so a test can act in the middle of a creation.
-final class HookedSecretStore: SecretItemStore {
+final class HookedSecretStore: TestSecretItemStore {
     private let items = InMemorySecretStore()
     private let action: @Sendable () throws -> Void
 
