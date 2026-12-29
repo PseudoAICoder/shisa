@@ -223,7 +223,10 @@ struct SettingsDial: NSViewRepresentable {
         override func draw(_ dirtyRect: NSRect) {
             let frame = focusRingMaskBounds
             let bezel = NSBezierPath(roundedRect: frame, xRadius: 4, yRadius: 4)
-            NSColor.controlBackgroundColor.setFill()
+            let isLight = effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .aqua
+            let background = NSColor.controlBackgroundColor
+            let fill = isLight ? background.blended(withFraction: 0.09, of: .black) ?? background : background
+            fill.setFill()
             bezel.fill()
             NSGraphicsContext.saveGraphicsState()
             bezel.addClip()

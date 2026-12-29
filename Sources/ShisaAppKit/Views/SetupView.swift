@@ -212,7 +212,7 @@ private struct VaultStepView: View {
             paragraph("The vault keeps the encrypted copies of your files. The Secure Enclave of this Mac keeps its key.")
             paragraph("Shisa shows you a recovery key one time. With it you can read the vault when this Mac or its Secure Enclave key is lost. Have your password manager ready.")
             Button("Create Vault") { Task { await setup.createVault() } }.keyboardShortcut(.defaultAction)
-            RestoreBackupButton(platform: core.platform)
+            BackupRecoveryInstructions()
         case .checking:
             check
         case .unconfirmedKey(let madeHere, let canMakeNew):

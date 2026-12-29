@@ -19,7 +19,7 @@ struct BackupSettingsView: View {
                 BackupProgress(text: "Loading backup settings…")
             }
             BackupFeedback(model: model)
-            RestoreBackupButton(platform: platform)
+            BackupRecoveryInstructions()
         }
         .task {
             repeat {
@@ -100,7 +100,7 @@ struct BackupWizardStep: View {
                     LabeledContent("Destination") { BackupPathText(folder: folder) }
                     Button("Continue", action: complete).keyboardShortcut(.defaultAction)
                 } else {
-                    BackupSetupView(model: model, platform: platform, folder: nil, cancelTitle: "Set Up Later",
+                    BackupSetupView(model: model, platform: platform, folder: nil, offersKeyCheck: false, cancelTitle: "Set Up Later",
                                     cancel: complete, saved: complete)
                 }
                 BackupFeedback(model: model)
@@ -114,6 +114,7 @@ struct BackupWizardStep: View {
 private struct BackupSetupView: View {
     let model: BackupSettingsModel
     let platform: any AppPlatform
+    let offersKeyCheck: Bool
     let isEditing: Bool
     let cancelTitle: String?
     let cancel: () -> Void
@@ -125,10 +126,11 @@ private struct BackupSetupView: View {
     @State private var verifiesRecoveryKey = false
     @State private var isChoosingFolder = false
 
-    init(model: BackupSettingsModel, platform: any AppPlatform, folder: URL?, cancelTitle: String?,
+    init(model: BackupSettingsModel, platform: any AppPlatform, folder: URL?, offersKeyCheck: Bool = true, cancelTitle: String?,
          cancel: @escaping () -> Void, saved: @escaping () -> Void) {
         self.model = model
         self.platform = platform
+        self.offersKeyCheck = offersKeyCheck
         self.isEditing = folder != nil
         self.cancelTitle = cancelTitle
         self.cancel = cancel
@@ -158,15 +160,17 @@ private struct BackupSetupView: View {
                 .font(.callout)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
-            Toggle("Check that my recovery key matches this vault", isOn: $verifiesRecoveryKey)
-                .onChange(of: verifiesRecoveryKey) { _, verifies in
-                    if !verifies { recoveryKey = "" }
+            if offersKeyCheck {
+                Toggle("Check that my recovery key matches this vault", isOn: $verifiesRecoveryKey)
+                    .onChange(of: verifiesRecoveryKey) { _, verifies in
+                        if !verifies { recoveryKey = "" }
+                    }
+                if verifiesRecoveryKey {
+                    SecureField("Recovery key", text: $recoveryKey)
+                        .textFieldStyle(.roundedBorder)
+                        .autocorrectionDisabled()
+                        .writingToolsBehavior(.disabled)
                 }
-            if verifiesRecoveryKey {
-                SecureField("Recovery key", text: $recoveryKey)
-                    .textFieldStyle(.roundedBorder)
-                    .autocorrectionDisabled()
-                    .writingToolsBehavior(.disabled)
             }
             HStack {
                 Spacer()
@@ -244,5 +248,19 @@ private struct BackupPathText: View {
         Text((folder.path as NSString).abbreviatingWithTildeInPath)
             .multilineTextAlignment(.trailing)
             .textSelection(.enabled)
+    }
+}
+
+struct BackupRecoveryInstructions: View {
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text("To restore a backup, run this command in Terminal. Replace FILE with the backup path. Shisa writes unencrypted files to a new folder outside the vault.")
+                .fixedSize(horizontal: false, vertical: true)
+            Text("shisa backup restore FILE --output ~/Recovered")
+                .font(.system(.callout, design: .monospaced))
+                .textSelection(.enabled)
+        }
+        .font(.callout)
+        .foregroundStyle(.secondary)
     }
 }
