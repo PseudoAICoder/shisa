@@ -47,8 +47,8 @@ struct GroupsView: View {
                         Button("Remove from the group", systemImage: "minus.circle") { Task { await files.removeFromGroup(group.name, path: path) } }
                             .labelStyle(.iconOnly)
                             .buttonStyle(.borderless)
-                            .help("Remove from the group \(group.name)")
-                            .accessibilityLabel("Remove \(item.entry.displayPath) from the group \(group.name)")
+                            .help("Remove from the group \(GroupName.display(group.name))")
+                            .accessibilityLabel("Remove \(item.entry.displayPath) from the group \(GroupName.display(group.name))")
                     }
                 }
             }
@@ -58,13 +58,13 @@ struct GroupsView: View {
             }
         } header: {
             HStack(alignment: .firstTextBaseline) {
-                Text(group.name)
-                Button("Delete group \(group.name)", systemImage: "trash", role: .destructive) {
+                Text(GroupName.display(group.name))
+                Button("Delete group \(GroupName.display(group.name))", systemImage: "trash", role: .destructive) {
                     Task { await files.deleteGroup(group.name) }
                 }
                 .labelStyle(.iconOnly)
                 .buttonStyle(.borderless)
-                .help("Delete the group \(group.name). Its files stay protected.")
+                .help("Delete the group \(GroupName.display(group.name)). Its files stay protected.")
                 Text(GroupText.fileCount(group.files)).font(.callout).foregroundStyle(.secondary)
             }
         }
@@ -75,7 +75,7 @@ struct GroupsView: View {
         if core.model.state.isOpen && !search.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             ContentUnavailableView.search(text: search)
         } else {
-            ContentUnavailableView("No groups", systemImage: "square.stack.3d.up",
+            ContentUnavailableView("No groups", systemImage: WindowPart.groups.symbol,
                                    description: Text(core.model.state.isOpen ? "Put files that you use together in a group." : core.model.state.line))
         }
     }

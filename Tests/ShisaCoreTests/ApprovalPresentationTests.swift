@@ -49,7 +49,7 @@ struct ApprovalPresentationTests {
         let file = FileRef(id: "a", path: "~/\(basename)\n\u{202E}\u{2028}")
         let companions = Companions(groups: ["team\u{2066}"])
         let presentation = presentation(.run(commandLine: ["../folder/tool\n", "secret"]), files: [file], companions: companions)
-        #expect(presentation.sections.flatMap(\.rows) == ["tool?", "~/\(basename)???", "team?"])
+        #expect(presentation.sections.flatMap(\.rows) == ["tool?", "~/\(basename)???", #""team\u{2066}""#])
     }
 
     @Test func unprotectShowsTheFilesAndWatchesThatEnd() {

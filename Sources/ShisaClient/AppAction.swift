@@ -51,6 +51,7 @@ public struct CLICommand: Equatable, Sendable {
     public func line(_ values: [Place: [String]], layout: InstallLayout = InstallLayout()) -> String? {
         let program = URL(filePath: layout.cliLink).lastPathComponent
         let words = words(values) { text, place in
+            if place == .group { return ShellText.groupWord(text) }
             guard text.rangeOfCharacter(from: .controlCharacters) == nil else { return nil }
             return switch place {
             case .path, .folder, .file: ShellText.pathWord(text)
@@ -62,6 +63,7 @@ public struct CLICommand: Equatable, Sendable {
 
     private func words(_ values: [Place: [String]], quote: (String, Place) -> String?) -> [String]? {
         var words = path
+        var afterTerminator: [String] = []
         for argument in arguments {
             let name: String?
             let place: Place
@@ -78,10 +80,20 @@ public struct CLICommand: Equatable, Sendable {
             guard let given = values[place], !given.isEmpty else { return nil }
             for text in given {
                 guard let word = quote(text, place) else { return nil }
-                words += [name, word].compactMap { $0 }
+                if place == .group, text.hasPrefix("-") {
+                    if let name {
+                        words.append("\(name)=\(word)")
+                    } else {
+                        afterTerminator.append(word)
+                    }
+                } else if name == nil, !afterTerminator.isEmpty {
+                    afterTerminator.append(word)
+                } else {
+                    words += [name, word].compactMap { $0 }
+                }
             }
         }
-        return words
+        return afterTerminator.isEmpty ? words : words + ["--"] + afterTerminator
     }
 }
 
@@ -115,6 +127,7 @@ public enum AppAction: String, CaseIterable, Sendable {
     case protectFolder = "protect_folder"
     case approveFile = "approve_file"
     case replaceContent = "replace_content"
+    case editGroups = "edit_groups"
     case addToGroup = "add_to_group"
     case removeFromGroup = "remove_from_group"
     case unprotectFile = "unprotect_file"
@@ -160,7 +173,7 @@ public enum AppAction: String, CaseIterable, Sendable {
         case .unlockGroupSeparately: CLICommand("groups", "set", arguments: [.value(.group), .flag("--no-unlock-together")])
         case .approveGroup: CLICommand("approve", arguments: [.option("--group", .group), .optional("--for", .time)])
         case .openWindow, .finishSetup, .checkForUpdates, .quit, .openSettingsPane, .showAbout, .allowBackgroundItems, .turnOnFileSystem,
-             .allowNotifications, .revealInFinder, .copyCLICommand, .chooseMenuBarIcon: nil
+             .allowNotifications, .revealInFinder, .copyCLICommand, .editGroups, .chooseMenuBarIcon: nil
         }
     }
 }

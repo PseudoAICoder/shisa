@@ -37,7 +37,7 @@ public struct LiveApproval: Equatable, Identifiable, Sendable {
     public var name: String {
         switch subject {
         case .file(let path): path
-        case .group(let name, let files): "Group \(name) (\(GroupText.fileCount(files)))"
+        case .group(let name, let files): "Group \(GroupName.display(name)) (\(GroupText.fileCount(files)))"
         }
     }
 }

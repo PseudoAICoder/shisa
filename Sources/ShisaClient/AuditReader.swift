@@ -19,7 +19,16 @@ public enum LogFormatter {
     }
 
     private static func extras(_ object: [String: Any]) -> [String] {
-        object.filter { !["ts", "event", "file"].contains($0.key) }.sorted { $0.key < $1.key }.map { "\($0.key)=\(render($0.value))" }
+        object.filter { !["ts", "event", "file"].contains($0.key) }.sorted { $0.key < $1.key }
+            .map { key, value in
+                let field: String
+                switch (key, value) {
+                case ("group", let name as String): field = GroupName.display(name)
+                case ("groups", let names as [String]): field = names.map(GroupName.display).joined(separator: ", ")
+                default: field = render(value)
+                }
+                return "\(key)=\(field)"
+            }
     }
 
     private static func render(_ value: Any) -> String {

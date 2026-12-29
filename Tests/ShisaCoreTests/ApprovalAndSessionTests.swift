@@ -117,7 +117,7 @@ let kubeconfig = FileRef(id: "1122334455667788", path: "~/.kube/config")
             == "undelete ~/.aws/credentials and put it back in the group aws")
         #expect(PromptText.reason(for: approvalRequest([credentials], .undelete(groups: []))) == "undelete ~/.aws/credentials")
         #expect(PromptText.reason(for: approvalRequest([credentials], .addToGroup(group: "a\u{202E}b")))
-            == "add ~/.aws/credentials to the group a?b")
+            == #"add ~/.aws/credentials to the group "a\u{202e}b""#)
     }
 
     @Test func aReimportThatBringsBackDeletedFilesNamesTheirGroups() {

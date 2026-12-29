@@ -342,7 +342,7 @@ extension VaultClient {
     public func deleteGroup(_ group: String) throws -> ActionResult<Void> {
         try withConnection { client in
             guard case .ok = try client.call(.groupDelete(group: group)) else { throw Self.unexpected("groups delete") }
-            return ActionResult((), lines: ["Deleted the group \(group)."])
+            return ActionResult((), lines: ["Deleted the group \(GroupName.display(group))."])
         }
     }
 

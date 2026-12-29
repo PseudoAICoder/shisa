@@ -25,10 +25,10 @@ import Testing
         #expect(throws: Never.self, "\(command.usage) without its optional values") { _ = try Shisa.parseAsRoot(required) }
     }
 
-    @Test func theActionsWithoutACommandDoNothingToTheVault() {
+    @Test func actionsWithoutASingleCLICommand() {
         let none = AppAction.allCases.filter { $0.command == nil }
         #expect(Set(none) == [.openWindow, .finishSetup, .checkForUpdates, .quit, .openSettingsPane, .showAbout, .allowBackgroundItems,
-                              .turnOnFileSystem, .allowNotifications, .revealInFinder, .copyCLICommand, .chooseMenuBarIcon])
+                              .turnOnFileSystem, .allowNotifications, .revealInFinder, .copyCLICommand, .editGroups, .chooseMenuBarIcon])
     }
 
     @Test func theUsageIsThatOfTheAppSpec() {
@@ -47,6 +47,23 @@ import Testing
         #expect(AppAction.lockNow.command?.line([:], layout: InstallLayout(identity: .officialFixture(.debug))) == "shisa-debug lock")
         #expect(AppAction.addToGroup.command?.line([.group: ["my group"], .path: ["~/a", "~/b"]], layout: release)
             == "shisa groups add 'my group' ~/a ~/b")
+    }
+
+    @Test func commandsUseTheSameGroupWhenItsNameStartsWithAHyphen() throws {
+        let group = "-- 中文,测试 '"
+        let layout = InstallLayout(identity: .officialFixture(.release))
+        let values: [CLICommand.Place: [String]] = [.group: [group]]
+        let set = try #require(AppAction.unlockGroupTogether.command)
+        let setWords = try #require(set.words(values))
+        let mark = try #require(Shisa.parseAsRoot(setWords) as? GroupSetCommand)
+        #expect(mark.group == group && mark.unlockTogether)
+        #expect(set.line(values, layout: layout) == #"shisa groups set --unlock-together -- '-- 中文,测试 '\'''"#)
+
+        let approve = try #require(AppAction.approveGroup.command)
+        let approveWords = try #require(approve.words(values))
+        let approval = try #require(Shisa.parseAsRoot(approveWords) as? ApproveCommand)
+        #expect(approval.group == [group])
+        #expect(approve.line(values, layout: layout) == #"shisa approve --group='-- 中文,测试 '\'''"#)
     }
 }
 

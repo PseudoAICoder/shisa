@@ -32,18 +32,18 @@ public struct FilesDialogView: View {
         switch dialog {
         case .protect(let path, let isFolder): ProtectSheet(path: path, isFolder: isFolder, files: files, groups: groups)
         case .approve(let target): ApproveSheet(target: target, files: files)
-        case .addToGroup(let path): AddToGroupSheet(path: path, files: files, groups: groups)
-        case .removeFromGroup(let path, let groups): RemoveFromGroupSheet(path: path, groups: groups, files: files)
+        case .editGroups(let rows): EditGroupsSheet(rows: rows, files: files, groups: groups)
         case .fillGroup(let group): FillGroupSheet(group: group, files: files)
         }
     }
 }
 
-private struct SheetFrame<Content: View>: View {
+struct SheetFrame<Content: View>: View {
     let title: String
     let button: String
     let files: FilesModel
     var isReady = true
+    var hasDefaultAction = true
     let confirm: () async -> Void
     @ViewBuilder let content: Content
 
@@ -54,7 +54,7 @@ private struct SheetFrame<Content: View>: View {
             HStack {
                 Spacer()
                 Button("Cancel", role: .cancel) { files.dialog = nil }.keyboardShortcut(.cancelAction)
-                Button(button) { Task { await confirm() } }.keyboardShortcut(.defaultAction).disabled(!isReady)
+                Button(button) { Task { await confirm() } }.keyboardShortcut(hasDefaultAction ? .defaultAction : nil).disabled(!isReady)
             }
             .padding(.top, 4)
         }
@@ -75,7 +75,7 @@ private struct GroupField: View {
                 TextField(title, text: $name, prompt: Text(title)).textFieldStyle(.roundedBorder).labelsHidden()
                 if !groups.isEmpty {
                     Menu("Groups") {
-                        ForEach(groups, id: \.self) { group in Button(group) { name = group } }
+                        ForEach(groups, id: \.self) { group in Button(GroupName.display(group)) { name = group } }
                     }
                     .fixedSize()
                 }
@@ -136,70 +136,41 @@ private struct ApproveSheet: View {
     }
 }
 
-private struct AddToGroupSheet: View {
-    let path: String
-    let files: FilesModel
-    let groups: [String]
-    @State private var group = ""
-
-    var body: some View {
-        SheetFrame(title: "Add \(path) to a group", button: "Add", files: files, isReady: FilesModel.groupError(group) == nil) {
-            await files.addToGroup(group, paths: [path])
-        } content: {
-            Text("A new name makes a new group.")
-            GroupField(title: "Group", name: $group, groups: groups)
-        }
-    }
-}
-
-private struct RemoveFromGroupSheet: View {
-    let path: String
-    let groups: [String]
-    let files: FilesModel
-    @State private var group: String
-
-    init(path: String, groups: [String], files: FilesModel) {
-        self.path = path
-        self.groups = groups
-        self.files = files
-        _group = State(initialValue: groups.first ?? "")
-    }
-
-    var body: some View {
-        SheetFrame(title: "Remove \(path) from a group", button: "Remove", files: files, isReady: !group.isEmpty) {
-            await files.removeFromGroup(group, path: path)
-        } content: {
-            Picker("Group", selection: $group) { ForEach(groups, id: \.self) { Text($0).tag($0) } }.fixedSize()
-        }
-    }
-}
-
 private struct FillGroupSheet: View {
     let group: String?
     let files: FilesModel
     @State private var name = ""
     @State private var chosen: Set<String> = []
+    @State private var closed: Set<String> = []
 
     private var target: String { group ?? name }
 
     var body: some View {
-        SheetFrame(title: group.map { "Add files to the group \($0)" } ?? "New group", button: group == nil ? "Make Group" : "Add", files: files,
+        SheetFrame(title: group.map { "Add files to the group \(GroupName.display($0))" } ?? "New group", button: group == nil ? "Make Group" : "Add", files: files,
                    isReady: !chosen.isEmpty && FilesModel.groupError(target) == nil) {
             await files.addToGroup(target, paths: chosen.sorted())
         } content: {
             if group == nil { GroupField(title: "Name of the group", name: $name, groups: []) }
             ScrollView {
-                VStack(alignment: .leading, spacing: 7) {
-                    ForEach(files.candidates(for: group), id: \.self) { path in
-                        Toggle(isOn: Binding { chosen.contains(path) } set: { if $0 { chosen.insert(path) } else { chosen.remove(path) } }) {
-                            Text(path).lineLimit(1).truncationMode(.middle).help(path)
+                let entries = files.candidates(for: group).map { PathRow($0) }
+                LazyVStack(alignment: .leading, spacing: 7) {
+                    ForEach(PathRow.tree(entries, closed: closed)) { row in
+                        if row.expandable {
+                            TreeLabel(row: row, closed: $closed)
+                        } else {
+                            Toggle(isOn: Binding { chosen.contains(row.path) } set: {
+                                if $0 { chosen.insert(row.path) } else { chosen.remove(row.path) }
+                            }) {
+                                Text(row.title).lineLimit(1).truncationMode(.middle).help(row.path)
+                            }
+                            .padding(.leading, CGFloat(row.depth) * 18)
                         }
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(10)
             }
-            .frame(height: 170)
+            .frame(height: 250)
             .background(.quaternary.opacity(0.5), in: .rect(cornerRadius: 6))
         }
     }

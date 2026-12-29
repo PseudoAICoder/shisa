@@ -53,7 +53,7 @@ extension ControlHandler {
     }
 
     func changedDuringPrompt(_ groups: [String]) -> ControlFailure {
-        let names = GroupName.normalized(groups)
+        let names = GroupName.normalized(groups).map(GroupName.display)
         let subject = names.count == 1 ? "the group \(names[0])" : "the groups \(names.joined(separator: ", "))"
         return ControlFailure(.failure, "\(subject) changed during the prompt; nothing was changed. Try again")
     }

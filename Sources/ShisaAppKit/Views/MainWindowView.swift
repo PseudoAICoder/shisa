@@ -13,6 +13,7 @@ public struct MainWindowView: View {
     public var body: some View {
         NavigationSplitView {
             PartList(core: core)
+                .toolbar(removing: .sidebarToggle)
                 .navigationSplitViewColumnWidth(min: 160, ideal: 180, max: 240)
         } detail: {
             VStack(spacing: 0) {

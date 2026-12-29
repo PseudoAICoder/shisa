@@ -361,8 +361,9 @@ package final class ControlHandler: ControlRequestHandling {
             take(file, link)
         }
         for group in selection.groups {
+            try GroupName.validate(group)
             let members = active.filter { $0.groups.contains(group) }
-            guard !members.isEmpty else { throw ControlFailure(.notFound, "no protected file is in group \(group)") }
+            guard !members.isEmpty else { throw ControlFailure(.notFound, "no protected file is in group \(GroupName.display(group))") }
             for file in members { take(file, catalog.links(of: file.id).first) }
         }
         let locator = LinkLocator(paths: paths)

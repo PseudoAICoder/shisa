@@ -19,6 +19,7 @@ struct GroupsCommand: DocumentedCommand {
     static let doc = CommandDoc(
         details: [
             "A file can be in any number of groups. `shisa approve -g GROUP` and `shisa run -g GROUP` name every file of a group. Give groups to a new file with `shisa protect PATH -g GROUP`, and to files that are already protected with `shisa groups add`.",
+            "Quote a group name that contains spaces or shell symbols. If a name starts with a hyphen, use `shisa groups add -- GROUP PATH` or pass the name with `--group=GROUP` to commands that take that option.",
             "A group can be marked to unlock together (`shisa groups set GROUP --unlock-together`). Then one approval of a file in the group also unlocks the other active files of the group: the Touch ID prompt on open, `shisa approve` and `shisa run`. The Shisa dialog lists the requested files and the other files that unlock with them. Only the marked groups of the file itself count; the other groups of those files do not.",
             "Each change to a group asks for Touch ID first: `shisa groups add`, `shisa groups remove`, `shisa groups delete`, `shisa groups set`, `shisa protect` of a file or a folder, a new file of a watched folder, and `shisa undelete`. A refused prompt changes nothing. A request that changes nothing asks for nothing.",
         ],

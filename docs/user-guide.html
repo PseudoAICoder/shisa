@@ -107,24 +107,24 @@ dl.gl dd{margin:0;color:var(--ink)}
 <dt>Files</dt><dd>Protect files and folders. Use the row menu for file actions.</dd>
 <dt>Groups</dt><dd>Manage files that you use together and approve access to a group.</dd>
 <dt>Activity</dt><dd>Review the <span class="g" data-g="audit">audit log</span> for requests, approvals, refusals, and errors.</dd>
-<dt>Settings</dt><dd>Change approval behavior, access times, and link checks. Show or hide the menu bar icon, manage notifications, or quit the app. The menu bar icon shows when files are open or when there is a problem.</dd>
+<dt>Settings</dt><dd>In <b>General</b>, manage the menu bar icon, notifications, updates, and backups, or quit the app. In <b>Configurations</b>, change approval behavior, access times, and link checks. The menu bar icon shows when files are open or when there is a problem.</dd>
 <dt>About</dt><dd>See the installed version and signer, open this guide, or uninstall Shisa.</dd>
 </dl>
 <p>When you quit the <span class="g" data-g="shisa">Shisa</span> app, your files stay protected. To hide the menu bar icon, use Shisa’s settings. Turning Shisa off in <span class="g" data-g="loginitems">Login Items</span> also stops its background service and makes protected files unavailable.</p>
 <p>To update, select <b>Check for Updates…</b> in <b>Overview</b>.</p>
-<p>To change the <span class="g" data-g="channel">update channel</span>, open <b>Settings</b>. In the <b>Select update channel</b> menu, choose <b class="g" data-g="production">Production</b> or <b class="g" data-g="staging">Staging</b>, then confirm. Both channels use installers from <span class="g" data-g="releases">GitHub Releases</span>. While Shisa waits for a newer version from the requested channel, it pauses updates from the installed channel. Select <b>Cancel Switch</b> to resume them.</p>
+<p>To change the <span class="g" data-g="channel">update channel</span>, open <b>Settings</b> and select <b>General</b>. In the <b>Select update channel</b> menu, choose <b class="g" data-g="production">Production</b> or <b class="g" data-g="staging">Staging</b>, then confirm. Both channels use installers from <span class="g" data-g="releases">GitHub Releases</span>. While Shisa waits for a newer version from the requested channel, it pauses updates from the installed channel. Select <b>Cancel Switch</b> to resume them.</p>
 <p>To remove Shisa, select <b>Uninstall Shisa…</b> in <b>About</b>. Uninstalling restores protected files to ordinary files and keeps the vault folder.</p>
 </div></section>
 
 <section class="band" id="config"><div class="wrap">
 <h2>Advanced settings</h2>
-<p>In <span class="g" data-g="shisa">Shisa</span>, open <b>Settings</b>. Enter times in whole seconds, or drag each dial left or right. The green bar shows the default. The yellow bar shows the last saved value. A fast drag can keep the dial moving briefly after you release it. Select <b>Save Settings</b> to save your changes and apply them to the background service. If the service is unavailable, select <b>Apply Again</b> when it is available.</p>
+<p>In <span class="g" data-g="shisa">Shisa</span>, open <b>Settings</b> and select <b>Configurations</b>. Enter times in whole seconds, or drag each dial left or right. The green bar shows the default. The yellow bar shows the last saved value. A fast drag can keep the dial moving briefly after you release it. Select <b>Save</b> to save your changes and apply them to the background service. If the service is unavailable, select <b>Apply Again</b> when it is available.</p>
 <dl class="gl">
 <dt>File access</dt><dd>Choose whether a program waits for approval or must open the file again after you approve. Set the default access time, the time a program waits for your answer, the time it waits for a prompt, and the pause after a refusal.</dd>
 <dt>Access limits</dt><dd>Set the longest access times for approvals and commands started with <code>shisa run</code>. Both default to 8 hours.</dd>
 <dt>Link checks</dt><dd>Set how often Shisa checks for missing or replaced <span class="g" data-g="symlink">links</span> between change notifications. The default is 30 seconds.</dd>
 </dl>
-<p>To use the original values again, select <b>Restore Defaults</b>, then <b>Save Settings</b>.</p>
+<p>To use the original values again, select <b>Restore Defaults</b>, then <b>Save</b>.</p>
 <details>
 <summary>Settings file reference</summary>
 <p>Shisa stores these settings in <code class="g" data-g="configfile">config.json</code> in <code>~/Library/Application Support/shisa</code>. All keys are optional. Shisa uses the default for each key that you omit. If you use a text editor to change the file, run <code>shisa reload</code> to apply the changes.</p>

@@ -26,6 +26,15 @@ import Testing
         #expect(ShellText.command("rm", ["/usr/local/libexec/shisad"]) == "rm /usr/local/libexec/shisad")
     }
 
+    @Test func groupWordsKeepEveryCharacterWithoutPuttingControlsInTheCommand() throws {
+        let name = "- 中文, '\u{202E}🧑‍💻\n"
+        let word = try #require(ShellText.groupWord(name))
+        #expect(!word.contains("\n"))
+        #expect(!word.contains("\u{202E}"))
+        #expect(try Self.shellEcho(word) == name)
+        #expect(ShellText.groupWord("a\u{0}b") == nil)
+    }
+
     @Test func onlyPlainAbsolutePathsAreAccepted() {
         #expect(ShellText.isPlainPath("/Users/me/b/Shisa.app"))
         #expect(ShellText.isPlainPath("/Users/me/it's $(x)/Shisa.app"))

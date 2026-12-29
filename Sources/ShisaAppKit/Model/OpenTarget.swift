@@ -28,7 +28,7 @@ public enum WindowPart: String, CaseIterable, Identifiable, Sendable {
         switch self {
         case .overview: "shield"
         case .files: "lock.doc"
-        case .groups: "square.stack.3d.up"
+        case .groups: "tag"
         case .activity: "list.bullet.rectangle"
         case .settings: "gearshape"
         case .about: "info.circle"

@@ -86,7 +86,7 @@ extension AppAction {
     /// The daemon asks for Touch ID before this action, when there is something to change.
     public var asksForTouchID: Bool {
         switch self {
-        case .createVaultAgain, .uninstall, .protectFile, .protectFolder, .approveFile, .approveGroup, .replaceContent, .addToGroup, .removeFromGroup,
+        case .createVaultAgain, .uninstall, .protectFile, .protectFolder, .approveFile, .approveGroup, .replaceContent, .editGroups, .addToGroup, .removeFromGroup,
              .unprotectFile, .unprotectFolder, .deleteGroup, .deleteFile, .restoreFile, .purgeFile, .purgeOldVersions, .unlockGroupTogether, .unlockGroupSeparately:
             true
         case .showState, .showGrants, .lockNow, .openWindow, .finishSetup, .checkForUpdates, .quit, .runChecks, .openSettingsPane, .showActivity,
