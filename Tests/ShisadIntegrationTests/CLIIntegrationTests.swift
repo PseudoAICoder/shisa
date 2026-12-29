@@ -16,6 +16,37 @@ extension Integration {
             return try StoreCrypto.decrypt(document, expectedID: entry.file.id, device: device).withUnsafeBytes { Data($0) }
         }
 
+        @Test func recoveryKeyBackupRoundTrip() throws {
+            let vault = try TestVault.empty()
+            let recovery = try RecoveryKey.parse(vault.initialize())
+            try vault.requireServing()
+            let folder = vault.root.appending(path: "Backup copies")
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+            let content = randomData(320)
+            let file = try vault.plainFile("backup-secret.json", content: content)
+            try #require(vault.run(["protect", file.path]).status == 0)
+            let setup = try vault.run(["backup", "enable", "--destination", folder.path])
+            try #require(setup.status == 0, "\(setup.stderr)")
+            let archive = try #require(FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil).first)
+            #expect(archive.pathExtension == "shisabackup")
+            let bytes = try Data(contentsOf: archive)
+            #expect(bytes.range(of: Data(file.lastPathComponent.utf8)) == nil)
+            let copy = vault.root.appending(path: "recovered.sqlite")
+            try BackupEncryption.open(bytes, recovery: recovery).write(to: copy)
+            let entry = try #require(VaultRecoveryReader.read(at: copy).first)
+            let document = try StoreDocument.decode(entry.ciphertext)
+            let restored = try StoreCrypto.decrypt(document, expectedID: entry.file.id, recovery: recovery)
+            defer { restored.wipe() }
+            #expect(try restored.withUnsafeBytes { Data($0) } == content)
+            vault.session.restart()
+            try vault.requireServing()
+            #expect(try vault.run(["backup", "status"]).stdout.contains(folder.path))
+            #expect(try vault.run(["backup", "now"]).status == 0)
+            #expect(try vault.run(["backup", "list"]).stdout.contains(archive.lastPathComponent))
+            #expect(try vault.run(["backup", "disable"]).status == 0)
+            #expect(try FileManager.default.contentsOfDirectory(atPath: folder.path).count == 2)
+        }
+
         @Test func initProtectCatListStatusLockUnprotectRoundTrip() async throws {
             let vault = try TestVault.empty()
             let key = try vault.initialize(config: quickConfig(window: 20, hold: 5, coolOff: 3))
@@ -334,7 +365,7 @@ extension Integration {
             #expect(try !vault.isLink(notes) && Data(contentsOf: notes) == content, "the file stays plain")
             #expect(DaemonLog.waitFor("notification: Shisa did not protect notes in", since: vault.started))
             let status = try vault.run(["status"])
-            #expect(status.stdout.contains("\(vault.display(notes))  the Touch ID prompt to protect it was refused"), Comment(rawValue: status.stdout))
+            #expect(status.stdout.contains("\(vault.display(notes))  the approval prompt to protect it was refused or not answered"), Comment(rawValue: status.stdout))
             let doctor = try vault.run(["doctor"])
             #expect(doctor.stdout.contains("left plain"), Comment(rawValue: doctor.stdout))
 
@@ -365,6 +396,7 @@ extension Integration {
         @Test func theGenuineCLIAndDaemonAcceptEachOther() throws {
             let vault = try TestVault.empty()
             _ = try vault.initialize()
+            try vault.requireServing()
             let status = try vault.run(["status"])
             #expect(status.status == 0, "\(status.stderr)")
             #expect(status.stdout.contains("daemon      running"))
@@ -415,8 +447,10 @@ extension Integration {
 
             let content = randomData(64)
             let file = try vault.plainFile("key", content: content)
+            var commandPIDs: [pid_t] = []
             for arguments in [["status"], ["protect", file.path(percentEncoded: false)]] {
                 let result = try vault.run(arguments)
+                commandPIDs.append(result.pid)
                 #expect(result.status == 3, "\(arguments): \(result.stderr)")
                 #expect(result.stderr.contains("not genuine"), "\(result.stderr)")
             }
@@ -427,7 +461,9 @@ extension Integration {
                 try? JSONSerialization.jsonObject(with: Data($0.utf8)) as? [String: Any]
             }
             let received = lines.filter { $0["event"] as? String == "received" && $0["type"] as? String == "message" }
-            #expect(received.count == 2, "one hello for each command: \(lines)")
+            for pid in commandPIDs {
+                #expect(received.count { ($0["pid"] as? NSNumber)?.int32Value == pid } == 1, "one hello for command \(pid): \(lines)")
+            }
             for message in received {
                 #expect(message["kind"] as? String == "hello")
                 #expect(message["keys"] as? [String] == ["kind", "protocol"])
