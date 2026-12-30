@@ -165,6 +165,22 @@ import Testing
 }
 
 @Suite struct ClosedVaultTests {
+    @Test(arguments: [RuntimeChecks.keychainAccessDenied, RuntimeChecks.enclaveUnavailable, RuntimeChecks.keychainUnavailable])
+    func statusPreservesNativeAdviceForClosedVault(check: RuntimeCheck) throws {
+        var report = StatusReport(closed: .closed(check))
+        report.nativeCheck = check
+        let response = ControlResponse.status(report)
+        let daemon = FakeDaemon { _ in response }
+        let client = VaultClient(paths: try ClientFixture().paths, connect: { daemon })
+        let failure = try #require(throws: ClientError.self) { try client.status() }
+        let fix = try #require(check.fix)
+        #expect(failure.message.contains(fix))
+        #expect(failure.check == check.result.reference)
+        #expect(try client.status(includingClosed: true).lines.first?.contains(fix) == true)
+        let portable = try ControlCoding.encode(response)
+        #expect(!String(decoding: portable, as: UTF8.self).contains(fix))
+    }
+
     @Test func theReportComesInEachStateAndStatusThrowsTheReason() throws {
         let vault = VaultStatus.none
         let daemon = FakeDaemon { _ in .status(StatusReport(closed: vault)) }

@@ -5,6 +5,7 @@ import Security
 import ShisaCore
 
 public enum DeviceKeyError: Error, Equatable, Sendable, CustomStringConvertible {
+    case integrityKeyUnavailable
     case secureEnclaveUnavailable
     case accessControl(String)
     case creationFailed(String)
@@ -13,6 +14,7 @@ public enum DeviceKeyError: Error, Equatable, Sendable, CustomStringConvertible 
 
     public var description: String {
         switch self {
+        case .integrityKeyUnavailable: "the Secure Enclave could not process the integrity key. Unlock the Mac and try again."
         case .secureEnclaveUnavailable: "this Mac has no Secure Enclave"
         case .accessControl(let message): "cannot build the key's access control: \(message)"
         case .creationFailed(let message): "the Secure Enclave did not create the keys (is the screen locked?): \(message)"

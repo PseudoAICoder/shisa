@@ -89,6 +89,37 @@ public enum FileIO {
 
     /// Reads a whole regular file without following a final symlink, refusing files larger than `limit`.
     public static func readFile(_ url: URL, limit: Int) throws -> Data {
+        try withRegularFile(url, limit: limit) { fd, size, path in
+            var data = Data(count: size)
+            let total = try data.withUnsafeMutableBytes { try fill($0, fd: fd, path: path) }
+            if total < size { data.removeSubrange(total...) }
+            return data
+        }
+    }
+
+    package static func matches(_ url: URL, content: Data, limit: Int) throws -> Bool {
+        try withRegularFile(url, limit: limit) { fd, size, path in
+            guard size == content.count else { return false }
+            let scratch = try SecureBytes(count: max(1, min(size, 65536)))
+            defer { scratch.wipe() }
+            return try scratch.withUnsafeMutableBytes { buffer in
+                try content.withUnsafeBytes { (expected: UnsafeRawBufferPointer) in
+                    var offset = 0
+                    while offset < size {
+                        let count = min(buffer.count, size - offset)
+                        let chunk = UnsafeMutableRawBufferPointer(rebasing: buffer.prefix(count))
+                        defer { _ = memset_s(chunk.baseAddress!, count, 0, count) }
+                        guard try fill(chunk, fd: fd, path: path) == count,
+                              memcmp(chunk.baseAddress!, expected.baseAddress! + offset, count) == 0 else { return false }
+                        offset += count
+                    }
+                    return try fill(UnsafeMutableRawBufferPointer(rebasing: buffer.prefix(1)), fd: fd, path: path) == 0
+                }
+            }
+        }
+    }
+
+    private static func withRegularFile<T>(_ url: URL, limit: Int, body: (Int32, Int, String) throws -> T) throws -> T {
         let path = url.path(percentEncoded: false)
         let fd = open(path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK)
         guard fd >= 0 else { throw FileIOError.posix(operation: "open", path: path, errno: errno) }
@@ -99,21 +130,21 @@ public enum FileIO {
             throw FileIOError.posix(operation: "read", path: path, errno: EINVAL)
         }
         guard info.st_size <= limit else { throw FileIOError.tooLarge(path: path) }
-        var data = Data(count: Int(info.st_size))
+        return try body(fd, Int(info.st_size), path)
+    }
+
+    private static func fill(_ buffer: UnsafeMutableRawBufferPointer, fd: Int32, path: String) throws -> Int {
         var total = 0
-        try data.withUnsafeMutableBytes { buffer in
-            while total < buffer.count {
-                let n = read(fd, buffer.baseAddress! + total, buffer.count - total)
-                if n < 0 {
-                    if errno == EINTR { continue }
-                    throw FileIOError.posix(operation: "read", path: path, errno: errno)
-                }
-                if n == 0 { break }
-                total += n
+        while total < buffer.count {
+            let n = read(fd, buffer.baseAddress! + total, buffer.count - total)
+            if n < 0 {
+                if errno == EINTR { continue }
+                throw FileIOError.posix(operation: "read", path: path, errno: errno)
             }
+            if n == 0 { break }
+            total += n
         }
-        if total < data.count { data.removeSubrange(total...) }
-        return data
+        return total
     }
 
     static func writeAll(fd: Int32, bytes: UnsafeRawBufferPointer, path: String) throws {

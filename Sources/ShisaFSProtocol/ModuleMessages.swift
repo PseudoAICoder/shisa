@@ -75,7 +75,7 @@ public enum ModuleReply: Codable, Equatable, Sendable {
 
 /// Messages that the daemon sends to the module without a request.
 public enum ModuleEvent: Codable, Equatable, Sendable {
-    case grantsEnded(fileIDs: [String])
+    case grantsEnded(fileIDs: [String], generations: [UUID])
 }
 
 public enum ModuleWireError: Error, Equatable, Sendable {
@@ -85,10 +85,10 @@ public enum ModuleWireError: Error, Equatable, Sendable {
 }
 
 /// Messages between the FSKit module and `shisad` (install spec 6.3). They travel on the daemon's Mach service as
-/// one JSON value under `messageKey` in an XPC dictionary; file bytes travel beside it as raw data under `bytesKey`,
+/// one JSON value under `messageKey` in an XPC dictionary; file bytes travel beside it as authenticated ciphertext under `bytesKey`,
 /// never inside the JSON.
 public enum ModuleWire {
-    public static let version = 1
+    public static let version = 2
     public static let messageKey = "shisa.fs"
     public static let bytesKey = "shisa.fs.bytes"
     public static let maxMessageBytes = 256 << 10
@@ -133,16 +133,5 @@ public enum ModulePath {
         guard path != root, let slash = path.lastIndex(of: "/") else { return root }
         let parent = String(path[..<slash])
         return parent.isEmpty ? root : parent
-    }
-}
-
-/// The answer to one request of the file system module. File bytes are beside the reply, never in it.
-public struct ModuleAnswer: Sendable {
-    public var reply: ModuleReply
-    public var bytes: Data?
-
-    public init(reply: ModuleReply, bytes: Data? = nil) {
-        self.reply = reply
-        self.bytes = bytes
     }
 }

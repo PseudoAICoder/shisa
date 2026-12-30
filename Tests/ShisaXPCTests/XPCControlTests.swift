@@ -27,7 +27,13 @@ import XPC
         var epochFailure = StatusReport(closed: .closed(epoch))
         epochFailure.nativeCheck = epoch
 
-        for report in [providerFailure, epochFailure] {
+        let temporary = RuntimeChecks.integrityKeyUnavailable
+        var unavailable = StatusReport(closed: .closed(temporary))
+        unavailable.nativeCheck = temporary
+
+        var keychain = StatusReport(closed: .closed(RuntimeChecks.keychainUnavailable))
+        keychain.nativeCheck = RuntimeChecks.keychainUnavailable
+        for report in [providerFailure, epochFailure, unavailable, keychain] {
             let fixture = ListenerFixture(handler: RecordingHandler(statusReport: report))
             for role in [CallerRole.cli, .app] {
                 let client = try fixture.connect(role: role)
@@ -50,31 +56,23 @@ import XPC
     @Test func nativeEvidenceMustMatchAFailedStatusCheck() throws {
         let check = RuntimeChecks.storeEpoch(bundle: 4, store: 1)
         let wrongStatus = ControlResponse.status(StatusReport(closed: .locked))
-        let message = ControlWire.message(.response, data: try ControlCoding.encode(wrongStatus), nativeCheck: check)
-        #expect(ControlWire.response(wrongStatus, withEvidenceFrom: message) == nil)
+        var data = try ControlCoding.encode(wrongStatus)
+        try ControlWire.appendEvidence(check, to: &data)
+        #expect(throws: ControlCodingError.malformed) { try ControlWire.response(from: data) }
     }
 
     @Test func nativeEvidenceHasItsOwnLimitAndFitsThePayloadLimit() throws {
-        let check = RuntimeChecks.storeEpoch(bundle: 5, store: 2)
-        let status = ControlResponse.status(StatusReport(closed: .closed(check)))
-        let data = try ControlCoding.encode(status)
-        let longDetail = String(repeating: "x", count: 16_385)
-        var oversized = check
-        oversized.detail = longDetail
-        let withoutEvidence = ControlWire.message(.response, data: data, nativeCheck: oversized)
-        #expect(xpc_dictionary_get_value(withoutEvidence, ControlWire.nativeCheckKey) == nil)
-
-        let message = ControlWire.message(.response, data: data, nativeCheck: check)
-        let evidence = try #require(xpc_dictionary_get_value(message, ControlWire.nativeCheckKey))
-        xpc_dictionary_set_string(evidence, "detail", longDetail)
-        #expect(ControlWire.response(status, withEvidenceFrom: message) == nil)
-
-        let fullPayload = Data(count: ControlCoding.maxMessageBytes)
-        let atLimit = ControlWire.message(.response, data: fullPayload, nativeCheck: check)
-        #expect(xpc_dictionary_get_value(atLimit, ControlWire.nativeCheckKey) == nil)
-        xpc_dictionary_set_string(evidence, "detail", check.detail)
-        xpc_dictionary_set_value(atLimit, ControlWire.nativeCheckKey, evidence)
-        #expect(ControlWire.response(status, withEvidenceFrom: atLimit) == nil)
+        var check = RuntimeChecks.storeEpoch(bundle: 5, store: 2)
+        var data = Data(repeating: 32, count: ControlCoding.maxMessageBytes)
+        try ControlWire.appendEvidence(check, to: &data)
+        #expect(try ControlWire.splitResponse(data).evidence.isEmpty)
+        check.detail = String(repeating: "x", count: 16_385)
+        data = Data()
+        try ControlWire.appendEvidence(check, to: &data)
+        #expect(try ControlWire.splitResponse(data).evidence.isEmpty)
+        data = Data([0]) + Data(repeating: 32, count: 16_385)
+        #expect(throws: ControlCodingError.malformed) { try ControlWire.splitResponse(data) }
+        #expect(throws: ControlCodingError.malformed) { try ControlWire.splitResponse(Data(count: ControlCoding.maxMessageBytes + 1)) }
     }
 
     @Test func theHelloReplyNamesTheServiceAndTheProtocolVersion() throws {
@@ -90,8 +88,7 @@ import XPC
         let fixture = ListenerFixture()
         let raw = fixture.raw()
         raw.sendRequest(try ControlCoding.encode(ControlRequest.status))
-        let response = try #require(raw.response())
-        #expect(isErrorCode(response, .usage))
+        #expect(raw.next() == nil)
         #expect(raw.waitUntilClosed())
         #expect(fixture.handler.count == 0)
     }
@@ -99,10 +96,10 @@ import XPC
     @Test func aHelloWithContentIsRefused() throws {
         let fixture = ListenerFixture()
         let raw = fixture.raw()
-        let hello = ControlWire.hello()
+        let hello = ControlWire.hello(share: ControlHandshake().share)
         xpc_dictionary_set_string(hello, "extra", "content")
         raw.send(hello)
-        #expect(isErrorCode(try #require(raw.response()), .usage))
+        #expect(raw.next() == nil)
         #expect(raw.waitUntilClosed())
     }
 
@@ -151,7 +148,7 @@ import XPC
         xpc_dictionary_set_string(message, ControlWire.kindKey, "request")
         xpc_dictionary_set_string(message, ControlWire.dataKey, #"{"v":2,"op":"status"}"#)
         raw.send(message)
-        #expect(isErrorCode(try #require(raw.response()), .usage))
+        #expect(raw.next() == nil)
         #expect(raw.waitUntilClosed())
         #expect(fixture.handler.count == 0)
     }
@@ -233,7 +230,7 @@ import XPC
         late.sendHello()
         #expect(late.next() != nil)
         late.send(RecordingSideChannel.message("three"))
-        #expect(late.next() != nil)
+        #expect(late.next() == nil)
         #expect(!side.received.contains("three"))
 
         #expect(side.closedCount == 0)
@@ -245,7 +242,7 @@ import XPC
         let fixture = ListenerFixture()
         let raw = fixture.raw()
         raw.send(RecordingSideChannel.message("one"))
-        #expect(raw.response().map { isErrorCode($0, .usage) } == true)
+        #expect(raw.next() == nil)
         #expect(raw.waitUntilClosed())
     }
 
@@ -286,16 +283,16 @@ import XPC
     static func badReplies() -> [(String, @Sendable (String) -> xpc_object_t?)] {
         [
             ("no reply", { _ in nil }),
-            ("zero minimum version", { name in ControlWire.helloReply(service: name, versions: 0...6) }),
-            ("wrong service", { _ in ControlWire.helloReply(service: "DUH2FZN555.other.daemon", versions: 6...6) }),
+            ("zero minimum version", { name in ControlWire.helloReply(service: name, versions: 0...6, share: ControlHandshake().share) }),
+            ("wrong service", { _ in ControlWire.helloReply(service: "DUH2FZN555.other.daemon", versions: 6...6, share: ControlHandshake().share) }),
             ("wrong protocol version", { name in
-                let reply = ControlWire.helloReply(service: name, versions: controlProtocolVersion...controlProtocolVersion)
+                let reply = ControlWire.helloReply(service: name, versions: controlProtocolVersion...controlProtocolVersion, share: ControlHandshake().share)
                 xpc_dictionary_set_int64(reply, ControlWire.oldestVersionKey, Int64(controlProtocolVersion + 1))
                 return reply
             }),
             ("a response instead of hello", { _ in ControlWire.message(.response, data: (try? ControlCoding.encode(ControlResponse.ok)) ?? Data()) }),
             ("an extra key", { name in
-                let reply = ControlWire.helloReply(service: name, versions: controlProtocolVersion...controlProtocolVersion)
+                let reply = ControlWire.helloReply(service: name, versions: controlProtocolVersion...controlProtocolVersion, share: ControlHandshake().share)
                 xpc_dictionary_set_bool(reply, "trusted", true)
                 return reply
             }),
@@ -308,14 +305,14 @@ import XPC
             #expect(throws: XPCControlClientError.self, "\(label)") {
                 try XPCControlClient.connect(to: .endpoint(fake.endpoint, name: fake.name), peerCheck: .off, helloTimeout: 1)
             }
-            #expect(fake.messages == ["hello:kind,protocol"], "\(label): the fake must get only the hello")
+            #expect(fake.messages == ["hello:kind,protocol,share_v1"], "\(label): the fake must get only the hello")
         }
     }
 
     @Test func acceptsAFakeOnlyWhenItsReplyIsRight() throws {
-        let fake = FakeService { name in ControlWire.helloReply(service: name, versions: controlProtocolVersion...controlProtocolVersion) }
+        let fake = FakeService { name in ControlWire.helloReply(service: name, versions: controlProtocolVersion...controlProtocolVersion, share: ControlHandshake().share) }
         _ = try XPCControlClient.connect(to: .endpoint(fake.endpoint, name: fake.name), peerCheck: .off, helloTimeout: 2)
-        #expect(fake.messages == ["hello:kind,protocol"])
+        #expect(fake.messages == ["hello:kind,protocol,share_v1"])
     }
 
     @Test func refusesAServiceThatFailsTheDaemonRequirementAndSendsNoRequest() throws {
@@ -323,17 +320,17 @@ import XPC
         #expect(throws: XPCControlClientError.self) {
             try fixture.connect(peerCheck: .requirement(ControlIdentity.daemonRequirement), helloTimeout: 3)
         }
-        let fake = FakeService { name in ControlWire.helloReply(service: name, versions: controlProtocolVersion...controlProtocolVersion) }
+        let fake = FakeService { name in ControlWire.helloReply(service: name, versions: controlProtocolVersion...controlProtocolVersion, share: ControlHandshake().share) }
         #expect(throws: XPCControlClientError.self) {
             try XPCControlClient.connect(to: .endpoint(fake.endpoint, name: fake.name),
                                          peerCheck: .requirement(ControlIdentity.daemonRequirement), helloTimeout: 3)
         }
-        #expect(fake.messages == ["hello:kind,protocol"])
+        #expect(fake.messages == ["hello:kind,protocol,share_v1"])
         #expect(fixture.handler.count == 0)
     }
 
     @Test func aRequirementThatCannotBeSetSendsNothing() throws {
-        let fake = FakeService { name in ControlWire.helloReply(service: name, versions: controlProtocolVersion...controlProtocolVersion) }
+        let fake = FakeService { name in ControlWire.helloReply(service: name, versions: controlProtocolVersion...controlProtocolVersion, share: ControlHandshake().share) }
         #expect(throws: XPCControlClientError.notGenuine("cannot set the daemon requirement")) {
             try XPCControlClient.connect(to: .endpoint(fake.endpoint, name: fake.name), peerCheck: .requirement("this is (no requirement"),
                                          helloTimeout: 1)
@@ -345,12 +342,15 @@ import XPC
     @Test func anInvalidReplyClosesTheConnection() throws {
         for data in [Data(#"{"kind":"status","status":null}"#.utf8), try ControlCoding.encode(ControlResponse.ok)] {
             let inbox = Inbox()
-            #expect(inbox.accept(ControlWire.helloReply(service: "test", versions: 6...6)))
+            #expect(inbox.accept(ControlWire.helloReply(service: "test", versions: 6...6, share: ControlHandshake().share)))
             _ = try inbox.hello(timeout: 0)
-            try inbox.begin(.status)
-            #expect(!inbox.accept(ControlWire.message(.response, data: data)))
+            let (client, server) = try ControlTransportTests.pair()
+            try inbox.install(client)
+            _ = try inbox.begin(.status, data: Data())
+            let message = try server.seal(data)
+            #expect(!inbox.accept(message))
             #expect(throws: XPCControlClientError.self) { try inbox.next(timeout: 0) }
-            #expect(throws: XPCControlClientError.self) { try inbox.begin(.status) }
+            #expect(throws: XPCControlClientError.self) { try inbox.begin(.status, data: Data()) }
         }
     }
 

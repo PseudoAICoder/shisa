@@ -57,13 +57,6 @@ struct StartupChecks {
     }
 }
 
-extension DeviceKeyError {
-    var isUnreadableBlob: Bool {
-        if case .unreadableBlob = self { return true }
-        return false
-    }
-}
-
 extension VaultDatabaseError {
     var isIntegrityFailure: Bool {
         switch self {

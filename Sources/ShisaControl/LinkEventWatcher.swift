@@ -42,14 +42,14 @@ package final class LinkEventWatcher: Sendable {
         self.confirm = confirm
         self.notify = notify
         timer = DispatchSource.makeTimerSource(queue: queue)
+        timer.setEventHandler { [weak self] in self?.runSettle() }
+        timer.schedule(deadline: .distantFuture, repeating: .never)
+        timer.resume()
     }
 
     /// Opens the watches and classifies every active link once, as changes found at daemon start. A link protected after
     /// the start is never part of that pass, even when its event comes before the first settle.
     package func start() {
-        timer.setEventHandler { [self] in runSettle() }
-        timer.schedule(deadline: .distantFuture, repeating: .never)
-        timer.resume()
         queue.async { [self] in
             refreshWatches()
             let atStart = Set(catalog().activeLinks.map(\.id))

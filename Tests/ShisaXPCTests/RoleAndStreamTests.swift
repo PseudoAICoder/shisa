@@ -103,15 +103,16 @@ private let opened = EventDraft.vaultOpened(.start)
         #expect(throws: XPCControlClientError.unsupportedVersion(supported: 7...8)) { try newer.connect() }
     }
 
-    @Test func aMissingOrInvalidVersionGetsUsage() throws {
+    @Test func aMissingOrInvalidVersionClosesTheConnection() throws {
         let fixture = ListenerFixture()
         for version in [nil, 0, -1] as [Int?] {
             let raw = fixture.raw()
             let hello = xpc_dictionary_create(nil, nil, 0)
             xpc_dictionary_set_string(hello, ControlWire.kindKey, "hello")
+            ModuleTransport.set(ControlHandshake().share, ControlWire.shareKey, on: hello)
             if let version { xpc_dictionary_set_int64(hello, ControlWire.versionKey, Int64(version)) }
             raw.send(hello)
-            #expect(raw.response().map { isErrorCode($0, .usage) } == true)
+            #expect(raw.next() == nil)
             #expect(raw.waitUntilClosed())
         }
     }
@@ -176,7 +177,7 @@ private let opened = EventDraft.vaultOpened(.start)
             if isModule {
                 #expect(raw.next().map(RecordingSideChannel.text) == "one")
             } else {
-                #expect(raw.response().map { isErrorCode($0, .denied) } == true)
+                #expect(raw.next() == nil)
                 #expect(side.received.isEmpty)
             }
         }
@@ -208,14 +209,21 @@ private let opened = EventDraft.vaultOpened(.start)
     }
 
     @Test func anUnansweredVisibilityReportTimesOut() throws {
-        let count = Mutex(0)
+        let handshake = ControlHandshake()
+        let versions = controlProtocolVersion...controlProtocolVersion
         let subscribed = try ControlCoding.encode(ControlResponse.subscribed)
-        let fake = FakeService { name in
-            let request = count.withLock { $0 += 1; return $0 }
-            switch request {
-            case 1: return ControlWire.helloReply(service: name, versions: controlProtocolVersion...controlProtocolVersion)
-            case 2: return ControlWire.message(.response, data: subscribed)
-            default: return nil
+        let reply = Mutex<Data?>(nil)
+        let fake = FakeService { name, message in
+            if let share = ControlWire.share(in: message) {
+                guard let server = try? handshake.establish(peer: share, service: name, version: controlProtocolVersion,
+                                                            supported: versions, initiator: false),
+                      let sealed = try? server.seal(subscribed) else { return nil }
+                reply.withLock { $0 = try? ControlWire.payload(of: sealed, expecting: .response, limit: 1024) }
+                return ControlWire.helloReply(service: name, versions: versions, share: handshake.share)
+            }
+            return reply.withLock { data in
+                defer { data = nil }
+                return data.map { ControlWire.message(.response, data: $0) }
             }
         }
         let client = try XPCControlClient.connect(to: .endpoint(fake.endpoint, name: fake.name), peerCheck: .off, testRole: .app)
@@ -235,9 +243,7 @@ private let opened = EventDraft.vaultOpened(.start)
     @Test func streamMessagesAreFlatAndAnInvalidOperationEndsTheStream() throws {
         let fixture = StreamFixture()
         let raw = fixture.raw()
-        let hello = ControlWire.hello()
-        xpc_dictionary_set_string(hello, ControlWire.testRoleKey, "app")
-        raw.send(hello)
+        raw.sendHello(role: "app")
         #expect(raw.next() != nil)
         raw.sendRequest(try ControlCoding.encode(ControlRequest.subscribe(after: nil)))
         guard case .subscribed? = raw.response() else {

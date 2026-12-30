@@ -416,7 +416,7 @@ extension ControlRig {
             rig.handler.handle(.lease(selection: FileSelection(paths: [c.path]), seconds: nil, endOnLock: false, command: ["x"]), peer: peer)
         }
         thread.start()
-        #expect(peer.waitForResponses(1))
+        #expect(await peer.waitForResponses(1))
         guard case .granted(let infos)? = peer.sent.first else {
             Issue.record("expected grants, got \(peer.sent)")
             return

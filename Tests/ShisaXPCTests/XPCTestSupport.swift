@@ -112,6 +112,9 @@ final class ListenerFixture {
 final class RawConnection: @unchecked Sendable {
     let connection: xpc_connection_t
     private let condition = NSCondition()
+    private let handshake = ControlHandshake()
+    private var version = controlProtocolVersion
+    private var transport: ControlTransport?
     private var messages: [xpc_object_t] = []
     private var closed = false
 
@@ -138,12 +141,19 @@ final class RawConnection: @unchecked Sendable {
         xpc_connection_send_message(connection, message)
     }
 
-    func sendHello(version: Int = controlProtocolVersion) {
-        send(ControlWire.hello(version: version))
+    func sendHello(version: Int = controlProtocolVersion, role: String? = nil) {
+        self.version = version
+        let hello = ControlWire.hello(version: version, share: handshake.share)
+        if let role { xpc_dictionary_set_string(hello, ControlWire.testRoleKey, role) }
+        send(hello)
     }
 
     func sendRequest(_ data: Data) {
-        send(ControlWire.message(.request, data: data))
+        if let transport {
+            send(try! transport.seal(data))
+        } else {
+            send(ControlWire.message(.request, data: data))
+        }
     }
 
     func next(timeout: TimeInterval = 5) -> xpc_object_t? {
@@ -153,14 +163,21 @@ final class RawConnection: @unchecked Sendable {
         while messages.isEmpty && !closed {
             if !condition.wait(until: deadline) { break }
         }
-        return messages.isEmpty ? nil : messages.removeFirst()
+        guard !messages.isEmpty else { return nil }
+        let message = messages.removeFirst()
+        if let service = xpc_dictionary_get_string(message, ControlWire.serviceKey).map({ String(cString: $0) }),
+           let versions = ControlWire.versions(inHelloReply: message, service: service),
+           let peer = ControlWire.share(in: message) {
+            transport = try? handshake.establish(peer: peer, service: service, version: version, supported: versions, initiator: true)
+        }
+        return message
     }
 
     func response(timeout: TimeInterval = 5) -> ControlResponse? {
-        guard let message = next(timeout: timeout),
-              case .data(let data) = ControlWire.payload(of: message, expecting: .response, limit: ControlCoding.maxMessageBytes)
-        else { return nil }
-        return try? ControlCoding.decode(ControlResponse.self, from: data)
+        guard let message = next(timeout: timeout), let transport else { return nil }
+        return try? transport.open(message, limit: ControlCoding.maxMessageBytes) {
+            try ControlCoding.decode(ControlResponse.self, from: ControlWire.splitResponse($0).json)
+        }
     }
 
     func waitUntilClosed(timeout: TimeInterval = 5) -> Bool {
@@ -197,7 +214,11 @@ final class FakeService: @unchecked Sendable {
     private let listener: xpc_connection_t
     private let received = Recorder()
 
-    init(reply: @escaping @Sendable (String) -> xpc_object_t?) {
+    convenience init(reply: @escaping @Sendable (String) -> xpc_object_t?) {
+        self.init { name, _ in reply(name) }
+    }
+
+    init(reply: @escaping @Sendable (String, xpc_object_t) -> xpc_object_t?) {
         listener = xpc_connection_create(nil, nil)
         let name = name
         let received = received
@@ -207,7 +228,7 @@ final class FakeService: @unchecked Sendable {
             xpc_connection_set_event_handler(connection) { message in
                 guard xpc_get_type(message) == XPC_TYPE_DICTIONARY else { return }
                 received.append(Self.describe(message))
-                if let answer = reply(name) { xpc_connection_send_message(connection, answer) }
+                if let answer = reply(name, message) { xpc_connection_send_message(connection, answer) }
             }
             xpc_connection_activate(connection)
         }

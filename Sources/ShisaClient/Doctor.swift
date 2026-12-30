@@ -399,7 +399,7 @@ public enum Doctor {
             let client = try connect()
             defer { client.close() }
             let report = try client.report()
-            if let refusal = report.vault.refusal {
+            if let refusal = report.clientRefusal {
                 return .refused(refusal.message, checks: report.checks, nativeCheck: report.nativeCheck)
             }
             return .serving(report.checks, nativeCheck: report.nativeCheck)

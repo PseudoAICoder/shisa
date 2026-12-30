@@ -68,6 +68,7 @@ public struct EndedGrant: Equatable, Sendable {
     public var source: GrantSource
     public var leaseID: UUID?
     public var reason: GrantEndReason
+    public var generation: UUID
 }
 
 /// The content that one approval unlocked for one file. An `open` grant always ends on screen lock.
@@ -92,25 +93,40 @@ public struct NewGrant: Sendable {
 
 /// Live grants and the denial cool-off table. Thread-safe; callable from any thread.
 public final class GrantTable: Sendable {
-    struct Grant {
+    struct Grant: Sendable {
+        let generation: UUID
         let plaintext: SecureBytes
         let source: GrantSource
         let expiry: GrantExpiry
         let endOnLock: Bool
     }
 
+    package struct ApprovalEpoch: Sendable {
+        fileprivate var all = UUID()
+        fileprivate var session = UUID()
+        fileprivate var catalog = UUID()
+        fileprivate var changes: [String: UUID] = [:]
+    }
+
     struct State {
+        var epoch = ApprovalEpoch()
+        var stopped = false
         var grants: [String: Grant] = [:]
         var coolOff: [String: Date] = [:]
         var expired: [EndedGrant] = []
         var leaseEnds: [UUID: GrantEndReason] = [:]
         var coolOffSeconds: Int
 
-        mutating func finish(fileID: String, grant: Grant, reason: GrantEndReason) -> EndedGrant {
-            grant.plaintext.wipe()
+        mutating func finish(fileID: String, grant: Grant, reason: GrantEndReason, replacement: SecureBytes? = nil) -> EndedGrant {
+            if grant.plaintext !== replacement { grant.plaintext.wipe() }
             let leaseID = grant.expiry.leaseID
             if let leaseID, leaseEnds[leaseID] == nil { leaseEnds[leaseID] = reason }
-            return EndedGrant(fileID: fileID, source: grant.source, leaseID: leaseID, reason: reason)
+            return EndedGrant(fileID: fileID, source: grant.source, leaseID: leaseID, reason: reason, generation: grant.generation)
+        }
+
+        func isCurrent(_ previous: ApprovalEpoch, fileIDs: some Sequence<String>, endOnLock: Bool) -> Bool {
+            !stopped && epoch.all == previous.all && (!endOnLock || epoch.session == previous.session)
+                && fileIDs.allSatisfy { epoch.catalog == previous.catalog && epoch.changes[$0] == previous.changes[$0] }
         }
 
         func isLive(lease leaseID: UUID) -> Bool {
@@ -120,6 +136,7 @@ public final class GrantTable: Sendable {
 
     private let clock: any TimeSource
     private let state: Mutex<State>
+    private let exportLock = NSLock()
     private let endObserver = Mutex<(@Sendable ([EndedGrant]) -> Void)?>(nil)
     private let startObserver = Mutex<(@Sendable ([GrantInfo]) -> Void)?>(nil)
 
@@ -134,7 +151,7 @@ public final class GrantTable: Sendable {
         endObserver.withLock { $0 = observer }
     }
 
-    private func reported(_ ended: [EndedGrant]) -> [EndedGrant] {
+    func reported(_ ended: [EndedGrant]) -> [EndedGrant] {
         if !ended.isEmpty, let observer = endObserver.withLock({ $0 }) {
             observer(ended)
         }
@@ -153,18 +170,51 @@ public final class GrantTable: Sendable {
     /// Stores the grants of one approval, ending any grants that they replace.
     @discardableResult
     public func add(_ new: [NewGrant]) -> [EndedGrant] {
-        let ended = reported(state.withLock { state in
+        install(new, epoch: approvalEpoch) ?? []
+    }
+
+    package var approvalEpoch: ApprovalEpoch {
+        state.withLock { $0.epoch }
+    }
+
+    package func isCurrent(_ epoch: ApprovalEpoch, fileIDs: [String], endOnLock: Bool) -> Bool {
+        state.withLock { $0.isCurrent(epoch, fileIDs: fileIDs, endOnLock: endOnLock) }
+    }
+
+    package func withPlaintextExport(_ body: () throws -> Void) rethrows {
+        try exportLock.withLock(body)
+    }
+
+    func waitForExports() {
+        exportLock.withLock {}
+    }
+
+    func stopApprovals() {
+        state.withLock { $0.stopped = true }
+    }
+
+    package func install(_ new: [NewGrant], epoch: ApprovalEpoch, firstGeneration: UUID = UUID(),
+                         cancelled: () -> Bool = { false }) -> [EndedGrant]? {
+        let result = state.withLock { state -> [EndedGrant]? in
+            guard state.isCurrent(epoch, fileIDs: new.lazy.map(\.fileID), endOnLock: new.contains(where: { $0.endsOnLock })),
+                  !Task.isCancelled, !cancelled() else { return nil }
             var ended: [EndedGrant] = []
-            for grant in new {
-                if let old = state.grants[grant.fileID], old.plaintext !== grant.plaintext {
-                    ended.append(state.finish(fileID: grant.fileID, grant: old, reason: .replaced))
+            for (index, grant) in new.enumerated() {
+                if let old = state.grants[grant.fileID] {
+                    ended.append(state.finish(fileID: grant.fileID, grant: old, reason: .replaced, replacement: grant.plaintext))
                 }
-                state.grants[grant.fileID] = Grant(plaintext: grant.plaintext, source: grant.source, expiry: grant.expiry,
-                                                   endOnLock: grant.endsOnLock)
+                let generation = index == 0 ? firstGeneration : UUID()
+                state.grants[grant.fileID] = Grant(generation: generation, plaintext: grant.plaintext, source: grant.source,
+                                                   expiry: grant.expiry, endOnLock: grant.endsOnLock)
                 state.coolOff[grant.fileID] = nil
             }
             return ended
-        })
+        }
+        guard let ended = result else {
+            for grant in new { grant.plaintext.wipe() }
+            return nil
+        }
+        _ = reported(ended)
         if !new.isEmpty, let observer = startObserver.withLock({ $0 }) {
             observer(new.map { GrantInfo(fileID: $0.fileID, source: $0.source, until: $0.expiry.deadline, leaseID: $0.expiry.leaseID,
                                          endOnLock: $0.endsOnLock) })
@@ -179,10 +229,21 @@ public final class GrantTable: Sendable {
 
     /// The plaintext for `fileID` if a grant is live. Expired grants are wiped; collect them with `takeExpired()`.
     public func liveGrant(_ fileID: String) -> SecureBytes? {
-        let now = clock.now()
-        return state.withLock { state in
-            Self.prune(&state, now: now)
-            return state.grants[fileID]?.plaintext
+        liveEntry(fileID)?.plaintext
+    }
+
+    func liveEntry(_ fileID: String) -> Grant? {
+        state.withLock { state in
+            Self.prune(&state, now: clock.now())
+            return state.grants[fileID]
+        }
+    }
+
+    func withLiveBytes<R>(_ fileID: String, generation: UUID, body: (UnsafeRawBufferPointer) -> R) -> R? {
+        guard let grant = liveEntry(fileID), grant.generation == generation else { return nil }
+        return try? grant.plaintext.withUnsafeBytes { bytes -> R? in
+            guard clock.now() < grant.expiry.deadline else { return nil }
+            return body(bytes)
         }
     }
 
@@ -214,12 +275,30 @@ public final class GrantTable: Sendable {
 
     @discardableResult
     public func end(_ fileID: String, reason: GrantEndReason) -> [EndedGrant] {
-        endWhere(reason: reason) { id, _ in id == fileID }
+        reported(revoke(fileID, reason: reason))
+    }
+
+    func revoke(_ fileID: String, reason: GrantEndReason) -> [EndedGrant] {
+        let now = clock.now()
+        return state.withLock { state in
+            if state.epoch.changes.count >= 256 {
+                state.epoch.catalog = UUID()
+                state.epoch.changes.removeAll()
+            }
+            state.epoch.changes[fileID] = UUID()
+            Self.prune(&state, now: now)
+            guard let grant = state.grants.removeValue(forKey: fileID) else { return [] }
+            return [state.finish(fileID: fileID, grant: grant, reason: reason)]
+        }
     }
 
     @discardableResult
     public func endAll(reason: GrantEndReason) -> [EndedGrant] {
-        endWhere(reason: reason) { _, _ in true }
+        defer { waitForExports() }
+        return endWhere(reason: reason, invalidate: { state in
+            state.epoch.all = UUID()
+            if reason == .daemonStop { state.stopped = true }
+        }) { _, _ in true }
     }
 
     /// Ends the grants of a lease whose command is done, and forgets the lease.
@@ -244,7 +323,8 @@ public final class GrantTable: Sendable {
     /// Ends grants whose policy requires them to end on lock.
     @discardableResult
     public func endForScreenLock(reason: GrantEndReason = .screenLock) -> [EndedGrant] {
-        endWhere(reason: reason) { _, grant in grant.endOnLock }
+        defer { waitForExports() }
+        return endWhere(reason: reason, invalidate: { $0.epoch.session = UUID() }) { _, grant in grant.endOnLock }
     }
 
     public func recordDenial(_ fileID: String) {
@@ -264,9 +344,11 @@ public final class GrantTable: Sendable {
         }
     }
 
-    private func endWhere(reason: GrantEndReason, _ matches: (String, Grant) -> Bool) -> [EndedGrant] {
+    private func endWhere(reason: GrantEndReason, invalidate: (inout State) -> Void = { _ in },
+                          _ matches: (String, Grant) -> Bool) -> [EndedGrant] {
         let now = clock.now()
         return reported(state.withLock { state in
+            invalidate(&state)
             Self.prune(&state, now: now)
             var ended: [EndedGrant] = []
             for (fileID, grant) in state.grants where matches(fileID, grant) {

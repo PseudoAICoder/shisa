@@ -212,7 +212,8 @@ public struct VaultStore: Sendable {
     }
 
     /// Re-encrypts new content for an active file under a fresh file key. The old content is kept as a version.
-    public func update(fileID: String, content: some DataProtocol, cause: VersionCause = .update, now: Date = Date()) throws -> FileEntry {
+    public func update(fileID: String, content: some DataProtocol, cause: VersionCause = .update,
+                       now: Date = Date()) throws -> FileEntry {
         guard let file = try database.file(id: fileID) else { throw VaultDatabaseError.fileNotFound(fileID) }
         guard file.state == .active else { throw VaultStoreError.fileDeleted(fileID) }
         guard content.count <= Self.maxFileSize else { throw VaultStoreError.tooLarge(file.name) }
@@ -228,8 +229,26 @@ public struct VaultStore: Sendable {
     public func reimport(_ url: URL, now: Date = Date()) throws -> FileEntry {
         let target = url.standardizedFileURL
         let tildePath = paths.tildePath(target)
-        guard let link = try database.catalog().activeLink(path: tildePath) else { throw VaultStoreError.notProtected(tildePath) }
-        guard let file = try database.file(id: link.fileID) else { throw VaultDatabaseError.fileNotFound(link.fileID) }
+        let catalog = try database.catalog()
+        guard let link = catalog.activeLink(path: tildePath), let file = catalog.file(id: link.fileID) else {
+            throw VaultStoreError.notProtected(tildePath)
+        }
+        return try reimport(target, file: file, link: link, now: now)
+    }
+
+    /// Activates the file and replaces its content in one transaction. The previous content stays as a version.
+    public func revive(fileID: String, from url: URL, now: Date = Date()) throws -> FileEntry {
+        let target = url.standardizedFileURL
+        let current = try entry(fileID: fileID)
+        guard current.file.state == .deleted else { throw VaultStoreError.fileActive(fileID) }
+        guard let link = current.links.first(where: { $0.path == paths.tildePath(target) }) else {
+            throw VaultStoreError.noLink(fileID)
+        }
+        return try reimport(target, file: current.file, link: link, now: now)
+    }
+
+    private func reimport(_ target: URL, file: VaultFile, link: VaultLink, now: Date) throws -> FileEntry {
+        let tildePath = paths.tildePath(target)
         let pathString = target.path(percentEncoded: false)
         let fd = open(pathString, O_RDONLY | O_NOFOLLOW | O_CLOEXEC)
         guard fd >= 0 else {
@@ -242,17 +261,34 @@ public struct VaultStore: Sendable {
         guard (info.st_mode & S_IFMT) == S_IFREG else { throw VaultStoreError.notRegularFile(tildePath) }
         guard info.st_size <= Self.maxFileSize else { throw VaultStoreError.tooLarge(tildePath) }
         guard info.st_nlink <= 1 else { throw VaultStoreError.hardLinked(tildePath) }
-        let plaintext = try readAll(fd: fd, size: Int(info.st_size), path: pathString)
-        defer { plaintext.wipe() }
+        let document: StoreDocument
+        do {
+            let plaintext = try readAll(fd: fd, size: Int(info.st_size), path: pathString)
+            defer { plaintext.wipe() }
+            document = try plaintext.withUnsafeBytes { try StoreCrypto.seal($0, id: file.id, to: recipients) }
+        }
+        let change = try database.replaceContent(fileID: file.id, document: document, size: Int(info.st_size), cause: .reimport,
+                                                 now: now, reviving: file.state == .deleted ? link : nil)
+        do {
+            try verify(fileID: file.id)
+            try verifyVersion(id: change.version.id)
+            try replaceWithLink(target, original: info, file: file, link: link, now: now)
+            return try entry(fileID: file.id)
+        } catch {
+            if file.state == .deleted { try database.markRemoved(fileID: file.id, linkID: link.id, now: now) }
+            throw error
+        }
+    }
 
-        _ = try plaintext.withUnsafeBytes { try update(fileID: file.id, content: $0, cause: .reimport, now: now) }
+    private func replaceWithLink(_ target: URL, original: stat, file: VaultFile, link: VaultLink, now: Date) throws {
+        let pathString = target.path(percentEncoded: false)
         let zeroingFD = try openForZeroing(pathString)
         defer { close(zeroingFD) }
         var writeInfo = stat()
-        guard fstat(zeroingFD, &writeInfo) == 0, writeInfo.st_dev == info.st_dev, writeInfo.st_ino == info.st_ino else {
-            throw VaultStoreError.fileChanged(tildePath)
+        guard fstat(zeroingFD, &writeInfo) == 0, writeInfo.st_dev == original.st_dev, writeInfo.st_ino == original.st_ino else {
+            throw VaultStoreError.fileChanged(paths.tildePath(target))
         }
-        try overwriteWithZeros(fd: zeroingFD, count: plaintext.count, path: pathString)
+        try overwriteWithZeros(fd: zeroingFD, count: Int(original.st_size), path: pathString)
         let tempLink = try createTempLink(beside: target, linkID: link.id, name: file.name)
         do {
             try FileIO.rename(from: tempLink, to: target)
@@ -262,25 +298,6 @@ public struct VaultStore: Sendable {
         }
         try FileIO.fsyncDirectory(target.deletingLastPathComponent())
         try place(linkID: link.id, at: target, name: file.name, now: now)
-        return try entry(fileID: file.id)
-    }
-
-    /// Takes in a plain file at the link path of a deleted file (spec 4.12): makes the file active again and re-imports
-    /// the plain file as its new content, so the content from before the delete is kept as a version. On failure the
-    /// file is deleted again.
-    public func revive(fileID: String, from url: URL, now: Date = Date()) throws -> FileEntry {
-        let current = try entry(fileID: fileID)
-        guard current.file.state == .deleted else { throw VaultStoreError.fileActive(fileID) }
-        guard let link = current.links.first(where: { $0.path == paths.tildePath(url.standardizedFileURL) }) else {
-            throw VaultStoreError.noLink(fileID)
-        }
-        try database.markActive(fileID: fileID, now: now)
-        do {
-            return try reimport(url, now: now)
-        } catch {
-            _ = try? database.markRemoved(fileID: fileID, linkID: link.id, now: now)
-            throw error
-        }
     }
 
     /// Records `url` as a watched folder, with `groups` for each file it takes in. Refuses the home folder, `/`, a folder on the vault mount or in the vault's

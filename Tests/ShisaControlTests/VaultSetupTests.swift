@@ -30,7 +30,7 @@ final class SoftwareKeyFactory: DeviceKeyFactory, @unchecked Sendable {
 }
 
 /// Runs `action` at the first new secret item, so a test can act in the middle of a creation.
-final class HookedSecretStore: SecretItemStore {
+final class HookedSecretStore: TestSecretItemStore {
     private let items = InMemorySecretStore()
     private let action: @Sendable () throws -> Void
 
@@ -329,6 +329,30 @@ private func mode(_ url: URL) throws -> Int {
             return
         }
         #expect(try fixture.factory.secrets.deviceKeyBlobs().mlkem != Data([1]))
+    }
+
+    @Test func damagedRowCannotInsertTerminalCommandsInRecoveryAdvice() throws {
+        let failure = IntegrityFailure(table: "keys", key: "key\u{1b}[2J\n`cmd`")
+        let check = RuntimeChecks.secrets(failure: describeVaultError(VaultDatabaseError.integrity(failure)))
+        let handler = UnavailableHandler(closedBy: check)
+        let peer = FakePeer()
+        handler.handle(.status, peer: peer)
+        handler.handle(.initialize(replaceKeys: false), peer: peer)
+        let fix = try #require(check.fix)
+        let expected = ShellText.printable(check.detail) + " " + fix
+        #expect(peer.sent.map { $0.refusal?.message } == [expected, expected])
+        #expect(!expected.contains("\u{1b}"))
+        #expect(!expected.contains("\n"))
+        #expect(expected.contains("`shisa recover"))
+    }
+
+    @Test func unavailableIncludesRepairAdviceForOrdinaryCommandsAndStatus() {
+        let check = RuntimeCheck(id: .installLocation, outcome: .doNotMount, detail: "Bad location.", fix: "Reinstall Shisa.")
+        let handler = UnavailableHandler(closedBy: check)
+        let peer = FakePeer()
+        handler.handle(.status, peer: peer)
+        handler.handle(.initialize(replaceKeys: false), peer: peer)
+        #expect(peer.sent.map { $0.refusal?.message } == Array(repeating: "Bad location. Reinstall Shisa.", count: 2))
     }
 
     @Test func unavailableAnswersEverythingButLockWithItsMessage() {

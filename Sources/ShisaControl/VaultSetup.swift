@@ -332,10 +332,24 @@ package struct UnavailableHandler: ControlRequestHandling {
     private let checks: [CheckResult]
     private let nativeCheck: RuntimeCheck?
 
-    package init(_ vault: VaultStatus, checks: [CheckResult] = [], nativeCheck: RuntimeCheck? = nil) {
+    package init(_ vault: VaultStatus, checks: [CheckResult] = []) {
         self.checks = checks
         self.vault = vault
-        self.nativeCheck = nativeCheck
+        nativeCheck = nil
+    }
+
+    package init(closedBy check: RuntimeCheck, checks: [CheckResult] = []) {
+        self.checks = checks
+        vault = .closed(check)
+        var evidence = check
+        evidence.detail = ShellText.printable(check.detail)
+        nativeCheck = evidence
+    }
+
+    private var report: StatusReport {
+        var result = StatusReport(closed: vault, checks: checks)
+        result.nativeCheck = nativeCheck
+        return result
     }
 
     package func handle(_ request: ControlRequest, peer: any ControlPeer) {
@@ -343,11 +357,9 @@ package struct UnavailableHandler: ControlRequestHandling {
         case .lock:
             peer.send(.ok)
         case .status:
-            var report = StatusReport(closed: vault, checks: checks)
-            report.nativeCheck = nativeCheck
             peer.send(.status(report))
         default:
-            guard let refusal = vault.refusal else { return }
+            guard let refusal = report.clientRefusal else { return }
             peer.send(.error(code: refusal.code, message: refusal.message, check: vault.check?.reference))
         }
     }

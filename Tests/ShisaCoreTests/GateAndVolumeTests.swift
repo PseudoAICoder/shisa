@@ -147,6 +147,65 @@ func concurrently<T: Sendable>(_ bodies: [@Sendable () -> T]) async -> [T] {
 @Suite struct GateTests {
     let hold = GateSettings(mode: .hold, hold: 1.5, window: 5)
 
+    @Test(arguments: SessionEvent.allCases)
+    func sessionChangeDuringDecryptionRevokesTheOpen(_ event: SessionEvent) async throws {
+        let fixture = try GateFixture(settings: hold)
+        let file = fixture.ref(fixture.entries[0])
+        let database = fixture.vault.database
+        let handler = SessionEventHandler(grants: fixture.grants, audit: nil) { _ in nil }
+        let gate = Gate(grants: fixture.grants, unlocker: fixture.unlocker, audit: nil, ownerUID: getuid(), settings: hold) { id in
+            let document = try database.document(fileID: id)
+            handler.handle(event)
+            return document
+        }
+        #expect(await gate.openOnWorker(file, callerUID: getuid()) == .refused(.denied))
+        #expect(fixture.grants.liveGrants().isEmpty)
+        #expect(!fixture.grants.inCoolOff(file.id))
+    }
+
+    @Test(arguments: [true, false])
+    func approvalChecksRemainingWaitersAfterDocumentLoad(joined: Bool) async throws {
+        let fixture = try GateFixture(settings: hold)
+        let file = fixture.ref(fixture.entries[0])
+        let database = fixture.vault.database
+        let grants = fixture.grants
+        let loading = DispatchSemaphore(value: 0)
+        let joining = DispatchSemaphore(value: 0)
+        let active = Mutex(true)
+        let current = Mutex<Gate?>(nil)
+        let gate = Gate(grants: grants, unlocker: fixture.unlocker, audit: nil, ownerUID: getuid(), settings: hold) { id in
+            let document = try database.document(fileID: id)
+            loading.signal()
+            if joined { #expect(joining.wait(timeout: .now() + 2) == .success) }
+            current.withLock { $0?.cancelAbandonedOpens() }
+            active.withLock { $0 = false }
+            return document
+        }
+        current.withLock { $0 = gate }
+        defer { current.withLock { $0 = nil } }
+        let results = await concurrently([
+            { @Sendable in
+                let decision = gate.authorize(file, callerUID: getuid(), epoch: grants.approvalEpoch,
+                                              canPrompt: { active.withLock { $0 } }, companions: { .none })
+                if case .granted = decision { return true }
+                return false
+            },
+            { @Sendable in
+                guard joined, loading.wait(timeout: .now() + 2) == .success else { return false }
+                let decision = gate.authorize(file, callerUID: getuid(), epoch: grants.approvalEpoch, canPrompt: {
+                    joining.signal()
+                    return true
+                }, companions: { .none })
+                if case .granted = decision { return true }
+                return false
+            },
+        ])
+        #expect(results[1] == joined)
+        #expect((grants.liveGrant(file.id) != nil) == joined)
+        #expect(!grants.inCoolOff(file.id))
+        #expect(fixture.approver.callCount == 1)
+    }
+
     @Test func approvalCreatesAGrantForTheWindow() async throws {
         let fixture = try GateFixture(settings: hold)
         let entry = fixture.entries[0]
@@ -386,6 +445,25 @@ func concurrently<T: Sendable>(_ bodies: [@Sendable () -> T]) async -> [T] {
         #expect(fixture.approver.callCount == 0, "attributes and listings never prompt")
     }
 
+    @Test(arguments: [true, false])
+    func heldReadChecksLockPolicyBeforeNotification(endOnLock: Bool) throws {
+        let locked = Mutex(false)
+        let settings = GateSettings(mode: .hold, hold: 1, window: 5)
+        let fixture = try GateFixture(settings: settings, sharedPromptQueue: true, isScreenLocked: { locked.withLock { $0 } })
+        let entry = fixture.entries[0]
+        fixture.grants.add(fileID: entry.id, plaintext: try SecureBytes(count: 8), source: .approve,
+                           expiry: .at(Date().addingTimeInterval(60)), endOnLock: endOnLock)
+        let handle = try fixture.volume.open(path: fixture.path(entry), flags: O_RDONLY, callerUID: getuid()).get()
+        defer { fixture.volume.release(handle: handle) }
+        locked.withLock { $0 = true }
+        let result = fixture.readAll(handle: handle, size: 8)
+        if endOnLock {
+            #expect(throws: Errno.permissionDenied) { try result.get() }
+        } else {
+            #expect(try result.get().count == 8)
+        }
+    }
+
     @Test func storedModeKeepsOwnerBitsOnly() {
         #expect(VaultVolume.filePermissions(0o644) == 0o600)
         #expect(VaultVolume.filePermissions(0o400) == 0o400)
@@ -513,4 +591,30 @@ func concurrently<T: Sendable>(_ bodies: [@Sendable () -> T]) async -> [T] {
         #expect(AuditLog.latestLines(at: home.paths.auditLog, count: 1000, keepFiles: 3).count <= 12)
         #expect(AuditLog.latestLines(at: home.paths.auditLog.appending(path: "missing"), count: 5).isEmpty)
     }
+}
+
+@Test func shutdownRevokesHeldReadsBeforeWaitingForExports() throws {
+    let fixture = try GateFixture(settings: GateSettings(mode: .hold, hold: 5, window: 60))
+    let entry = fixture.entries[1]
+    let bytes = try SecureBytes(count: entry.size)
+    fixture.grants.add(fileID: entry.id, plaintext: bytes, source: .open, expiry: .at(.distantFuture))
+    let handle = try fixture.volume.open(path: fixture.path(entry), flags: O_RDONLY, callerUID: getuid()).get()
+    defer { fixture.volume.release(handle: handle) }
+    #expect(try fixture.readAll(handle: handle, size: entry.size).get().count == entry.size)
+    let revoked = DispatchSemaphore(value: 0)
+    let finished = DispatchSemaphore(value: 0)
+    fixture.grants.observeEnds { _ in revoked.signal() }
+    let gate = fixture.gate
+    try fixture.grants.withPlaintextExport {
+        Thread {
+            gate.shutdown()
+            finished.signal()
+        }.start()
+        try #require(revoked.wait(timeout: .now() + 5) == .success)
+        #expect(bytes.wiped)
+        #expect(throws: Errno.permissionDenied) { try fixture.readAll(handle: handle, size: 1).get() }
+        #expect(finished.wait(timeout: .now()) == .timedOut)
+    }
+    #expect(finished.wait(timeout: .now() + 5) == .success)
+    #expect(gate.shutdown().isEmpty)
 }

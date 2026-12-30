@@ -273,6 +273,26 @@ public enum RuntimeChecks {
                                 + "then each later epoch change in order, then this build")
     }
 
+    package static let keychainAccessDenied = RuntimeCheck(
+        id: .integrity, outcome: .doNotMount, detail: "Shisa does not have permission to access the vault Keychain group.",
+        fix: "Install the signed Shisa package again. Keep the vault and Keychain items."
+    )
+
+    package static let enclaveUnavailable = RuntimeCheck(
+        id: .integrity, outcome: .doNotMount, detail: "The Secure Enclave is unavailable.",
+        fix: "Unlock and restart the Mac that holds the vault keys. Keep the vault and Keychain items."
+    )
+
+    package static let keychainUnavailable = RuntimeCheck(
+        id: .integrity, outcome: .doNotMount, detail: "Shisa could not complete a Keychain operation.",
+        fix: "Unlock the Mac and restart Shisa. Keep the existing vault and Keychain items."
+    )
+
+    package static let integrityKeyUnavailable = RuntimeCheck(
+        id: .integrity, outcome: .doNotMount, detail: "The Secure Enclave could not process the integrity key.",
+        fix: "Unlock the Mac and restart Shisa. Keep the existing vault and Keychain items."
+    )
+
     /// Row 5: the keychain items exist and the MACs of the `meta` and `keys` rows are correct, from the daemon's
     /// attempt to open the vault. `nil` means the open worked.
     public static func secrets(failure: String?) -> RuntimeCheck {

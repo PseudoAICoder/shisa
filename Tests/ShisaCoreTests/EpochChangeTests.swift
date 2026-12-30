@@ -1,5 +1,6 @@
 import CryptoKit
 import Foundation
+import SQLite3
 import Synchronization
 import Testing
 @testable import ShisaCore
@@ -7,10 +8,19 @@ import Testing
 private struct InjectedFailure: Error {}
 
 /// A secret store that fails chosen operations, for failures injected into one step.
-private final class FaultySecretStore: SecretItemStore {
+private final class FaultySecretStore: TestSecretItemStore {
     let inner = InMemorySecretStore()
     let failAdd = Mutex<Set<String>>([])
     let failDelete = Mutex<Bool>(false)
+    let failUpgrade = Mutex(false)
+    private let upgrades = Mutex(0)
+    var upgradeCount: Int { upgrades.withLock { $0 } }
+
+    func upgradeIntegrityKey(matching key: SymmetricKey, service: String) throws {
+        upgrades.withLock { $0 += 1 }
+        if failUpgrade.withLock({ $0 }) { throw SecretItemError.lockedRetryAfterUnlock }
+        #expect(try readIntegrityKey(service: service) == key)
+    }
 
     func read(service: String, account: String) throws -> Data? {
         try inner.read(service: service, account: account)
@@ -267,9 +277,39 @@ private final class EpochRig {
         try rig.expectNewStateOpens()
     }
 
+    @Test func failedDestinationUpgradeKeepsOldItemsAndRetriesWithoutAnotherPrompt() async throws {
+        let rig = try EpochRig()
+        rig.newItems.failUpgrade.withLock { $0 = true }
+        let (startup, _) = rig.startup(SecurityEpochs(current: 2, previous: 1))
+        await #expect(throws: SecretItemError.lockedRetryAfterUnlock) { try await startup.prepare() }
+        #expect(rig.oldItems.upgradeCount == 0)
+        #expect(rig.oldItems.count == 3)
+        #expect(rig.newItems.upgradeCount == 1)
+        try rig.expectNewStateOpens(oldItemsGone: false)
+        rig.newItems.failUpgrade.withLock { $0 = false }
+        try await startup.prepare()
+        #expect(rig.approvals.count == 1)
+        #expect(rig.newItems.upgradeCount == 2)
+        try rig.expectNewStateOpens()
+    }
+
+    @Test func exhaustedContentBudgetStopsBeforeCheckingTheDeviceWrap() throws {
+        let rig = try EpochRig(active: 1, deleted: 0)
+        let id = try #require(rig.activeIDs.first)
+        var document = try #require(rig.originals[id])
+        document.sealed = Data(count: (64 << 20) + 29)
+        let secret = WrongSecret(publicKeys: rig.oldKey.publicKeys)
+        #expect(throws: SecureBytesError.allocationFailed) {
+            try rig.change().check(document, against: document, id: id, new: secret, newPublic: secret.publicKeys)
+        }
+    }
+
     @Test func aDeniedApprovalChangesNothing() async throws {
         let rig = try EpochRig(approval: .denied)
+        try rig.newSecrets.addIntegrityKey(rig.integrityKey)
         await #expect(throws: EpochRefusal.self) { try await rig.change().run() }
+        #expect(rig.oldItems.upgradeCount == 0)
+        #expect(rig.newItems.upgradeCount == 0)
         try rig.expectOldStateOpens()
         #expect(!FileManager.default.fileExists(atPath: rig.copyURL.path(percentEncoded: false)))
         #expect(rig.auditSteps().contains { $0 == ("rewrap", "failed") })
@@ -299,7 +339,7 @@ private final class EpochRig {
 
     @Test func anotherIntegrityKeyInTheNewGroupStopsTheChange() async throws {
         let rig = try EpochRig()
-        try SymmetricKey(size: .bits256).withUnsafeBytes { try rig.newSecrets.add(.integrity, data: Data($0)) }
+        try rig.newSecrets.addIntegrityKey(SymmetricKey(size: .bits256))
         let refusal = await #expect(throws: EpochRefusal.self) { try await rig.change().run() }
         #expect(refusal?.check.detail.hasPrefix("step copy_integrity_key") == true)
         try rig.expectOldStateOpens()
@@ -311,6 +351,7 @@ private final class EpochRig {
         let refusal = await #expect(throws: EpochRefusal.self) { try await rig.change().run() }
         #expect(refusal?.check.detail.hasPrefix("step make_new_key") == true)
         try rig.expectOldStateOpens()
+        #expect(refusal?.cause as? SecretItemError == .unexpected(status: -1))
         rig.newItems.failAdd.withLock { $0 = [] }
         try await rig.change().run()
         try rig.expectNewStateOpens()
@@ -375,6 +416,30 @@ private final class EpochRig {
         #expect(rig.oldItems.count == 3)
     }
 
+    @Test func busyCheckpointDoesNotSkipVerificationOrRevert() async throws {
+        let rig = try EpochRig()
+        let reader = try SQLiteConnection(url: rig.database, mode: .readWrite)
+        defer { reader.close() }
+        try reader.execute("BEGIN; SELECT * FROM meta")
+
+        var change = rig.change()
+        change.corruptAfterCommit = { _ in throw InjectedFailure() }
+        let refusal = await #expect(throws: EpochRefusal.self) { try await change.run() }
+        #expect(refusal?.check.detail.contains("put back to epoch 1") == true)
+        #expect(rig.auditSteps().contains { $0 == ("commit", "reverted") })
+        try rig.expectOldStateOpens()
+
+        try await rig.change().run()
+        let writer = try SQLiteConnection(url: rig.database, mode: .readWrite)
+        defer { writer.close() }
+        try writer.execute("SELECT * FROM meta")
+        let error = #expect(throws: SQLiteError.self) { try VaultDatabase.checkpoint(writer) }
+        #expect(error?.code == SQLITE_BUSY)
+        try reader.execute("ROLLBACK")
+        try VaultDatabase.checkpoint(writer)
+        try rig.expectNewStateOpens()
+    }
+
     @Test func aFailedCheckAfterTheCommitPutsTheStoreBack() async throws {
         let rig = try EpochRig()
         var change = rig.change()
@@ -391,7 +456,7 @@ private final class EpochRig {
         let rig = try EpochRig()
         var change = rig.change()
         change.corruptAfterCommit = { db in
-            _ = try db.write { connection in try connection.run("UPDATE files SET size = size + 1") }
+            _ = try db.write(.unchanged) { connection in try connection.run("UPDATE files SET size = size + 1") }
             throw InjectedFailure()
         }
         let refusal = await #expect(throws: EpochRefusal.self) { try await change.run() }
@@ -553,7 +618,7 @@ private struct WrongSecret: HybridDeviceSecret {
 
     @Test func differentIntegrityKeysInTheTwoGroupsKeepTheVaultClosed() async throws {
         let rig = try EpochRig()
-        try SymmetricKey(size: .bits256).withUnsafeBytes { try rig.newSecrets.add(.integrity, data: Data($0)) }
+        try rig.newSecrets.addIntegrityKey(SymmetricKey(size: .bits256))
         let (startup, change) = rig.startup(SecurityEpochs(current: 2, previous: 1))
         await #expect(throws: (any Error).self) { try await startup.prepare(change: change) }
         try rig.expectOldStateOpens()

@@ -5,7 +5,7 @@ import Foundation
 /// Secure Enclave context allows multiple key operations.
 public protocol UnlockSession: Sendable {
     var accessSeconds: Int? { get }
-    func unwrapFileKey(_ document: StoreDocument, expectedID: String) throws -> SymmetricKey
+    func unwrapFileKey(_ document: StoreDocument, expectedID: String) throws -> SecureBytes
 }
 
 extension UnlockSession {
@@ -13,8 +13,20 @@ extension UnlockSession {
 
     /// Unwraps the file key and decrypts the content into locked memory.
     public func decrypt(_ document: StoreDocument, expectedID: String) throws -> SecureBytes {
-        let fileKey = try unwrapFileKey(document, expectedID: expectedID)
-        return try StoreCrypto.open(document, expectedID: expectedID, fileKey: fileKey)
+        try decrypt(document, expectedID: expectedID, checkAccess: {})
+    }
+
+    package func decrypt(_ document: StoreDocument, expectedID: String, checkAccess: () throws -> Void) throws -> SecureBytes {
+        var unwrapped: SecureBytes?
+        defer { unwrapped?.wipe() }
+        return try StoreCrypto.decrypt(document, expectedID: expectedID) {
+            try checkAccess()
+            let key = try unwrapFileKey(document, expectedID: expectedID)
+            unwrapped = key
+            try checkAccess()
+            try Task.checkCancellation()
+            return key
+        }
     }
 }
 
@@ -94,7 +106,7 @@ public struct SoftwareKeySession: UnlockSession {
         self.key = key
     }
 
-    public func unwrapFileKey(_ document: StoreDocument, expectedID: String) throws -> SymmetricKey {
+    public func unwrapFileKey(_ document: StoreDocument, expectedID: String) throws -> SecureBytes {
         try StoreCrypto.unwrapFileKey(document, expectedID: expectedID, device: key)
     }
 }

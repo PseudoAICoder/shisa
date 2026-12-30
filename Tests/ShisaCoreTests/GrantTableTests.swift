@@ -21,18 +21,49 @@ import Testing
         #expect(!table.inCoolOff("a") && !table.inCoolOff("b"))
     }
 
+    @Test func revocationRejectsAndWipesTheWholePendingBatch() throws {
+        let table = GrantTable(clock: clock)
+        let epoch = table.approvalEpoch
+        let a = try bytes(), b = try bytes()
+        let batch = [
+            NewGrant(fileID: "a", plaintext: a, source: .open, expiry: .at(.distantFuture), endOnLock: false),
+            NewGrant(fileID: "b", plaintext: b, source: .open, expiry: .at(.distantFuture)),
+        ]
+        table.endForScreenLock()
+        let fresh = try bytes()
+        table.add(fileID: "a", plaintext: fresh, source: .open, expiry: .at(.distantFuture))
+        table.observeStarts { _ in Issue.record("a revoked batch must not start grants") }
+        #expect(table.install(batch, epoch: epoch) == nil)
+        #expect(a.wiped && b.wiped)
+        #expect(table.liveGrant("a") === fresh)
+        #expect(table.liveGrant("b") == nil)
+    }
+
+    @Test func cancelledApprovalCannotPublish() async throws {
+        let table = GrantTable(clock: clock)
+        let grant = NewGrant(fileID: "a", plaintext: try bytes(), source: .run, expiry: .at(.distantFuture))
+        let result = await Task {
+            withUnsafeCurrentTask { $0?.cancel() }
+            return table.install([grant], epoch: table.approvalEpoch)
+        }.value
+        #expect(result == nil)
+        #expect(grant.plaintext.wiped)
+        #expect(table.liveGrants().isEmpty)
+    }
+
     @Test func grantExpiresAndIsWiped() throws {
         let table = GrantTable(clock: clock)
         let plaintext = try bytes()
         table.add(fileID: "a", plaintext: plaintext, source: .open, expiry: .at(clock.now().addingTimeInterval(60)))
         #expect(table.liveGrant("a") === plaintext)
+        let generation = try #require(table.liveEntry("a")?.generation)
         clock.advance(by: 59)
         #expect(table.liveGrant("a") != nil)
         clock.advance(by: 1)
         #expect(table.liveGrant("a") == nil)
         #expect(plaintext.wiped)
         #expect(throws: SecureBytesError.wiped) { try plaintext.withUnsafeBytes { _ in } }
-        #expect(table.takeExpired() == [EndedGrant(fileID: "a", source: .open, leaseID: nil, reason: .expired)])
+        #expect(table.takeExpired() == [EndedGrant(fileID: "a", source: .open, leaseID: nil, reason: .expired, generation: generation)])
         #expect(table.takeExpired().isEmpty)
     }
 
@@ -111,7 +142,8 @@ import Testing
         let a = try bytes()
         table.add(fileID: "a", plaintext: a, source: .open, expiry: .at(until))
         table.add(fileID: "b", plaintext: try bytes(), source: .approve, expiry: .at(until))
-        #expect(table.end("a", reason: .updated) == [EndedGrant(fileID: "a", source: .open, leaseID: nil, reason: .updated)])
+        let generation = try #require(table.liveEntry("a")?.generation)
+        #expect(table.end("a", reason: .updated) == [EndedGrant(fileID: "a", source: .open, leaseID: nil, reason: .updated, generation: generation)])
         #expect(a.wiped)
         #expect(table.end("a", reason: .updated).isEmpty)
         table.add(fileID: "c", plaintext: try bytes(), source: .run, expiry: .lease(id: UUID(), cap: until))
@@ -129,6 +161,21 @@ import Testing
         #expect(ended.map(\.reason) == [.replaced])
         #expect(old.wiped && !new.wiped)
         #expect(table.info("a")?.source == .approve)
+    }
+
+    @Test func renewalWithTheSameStorageRetiresTheOldGeneration() throws {
+        let table = GrantTable(clock: clock)
+        let grant = NewGrant(fileID: "a", plaintext: try bytes(), source: .approve, expiry: .at(.distantFuture))
+        table.add([grant])
+        let first = try #require(table.liveEntry("a")?.generation)
+        let ended = table.add([grant])
+        let second = try #require(table.liveEntry("a")?.generation)
+        #expect(ended.map(\.generation) == [first])
+        #expect(first != second)
+        #expect(table.withLiveBytes("a", generation: first) { $0.count } == nil)
+        #expect(table.withLiveBytes("a", generation: second) { $0.count } == grant.plaintext.count)
+        table.endAll(reason: .lock)
+        #expect(grant.plaintext.wiped)
     }
 
     @Test func coolOff() {
@@ -162,5 +209,55 @@ import Testing
         }
         table.endAll(reason: .daemonStop)
         #expect(table.liveGrants().isEmpty)
+    }
+}
+
+extension GrantTableTests {
+    @Test(arguments: [GrantEndReason.updated, .deleted, .unprotected])
+    func fileChangesInvalidateAnApprovalBeforeItsFirstGrant(reason: GrantEndReason) throws {
+        let table = GrantTable(clock: clock)
+        let epoch = table.approvalEpoch
+        let pending = NewGrant(fileID: "a", plaintext: try bytes(), source: .open, expiry: .at(.distantFuture))
+        let other = NewGrant(fileID: "b", plaintext: try bytes(), source: .open, expiry: .at(.distantFuture))
+        #expect(table.end("a", reason: reason).isEmpty)
+        #expect(table.install([pending], epoch: epoch) == nil)
+        #expect(pending.plaintext.wiped)
+        #expect(table.install([other], epoch: epoch) != nil)
+        #expect(table.liveGrant("b") === other.plaintext)
+    }
+}
+
+extension GrantTableTests {
+    @Test(arguments: [false, true])
+    func lockWaitsForAnAdmittedRename(screenLock: Bool) throws {
+        let table = GrantTable(clock: clock)
+        table.add(fileID: "a", plaintext: try bytes(), source: .open, expiry: .at(.distantFuture))
+        let epoch = table.approvalEpoch
+        let revoked = DispatchSemaphore(value: 0)
+        let returned = DispatchSemaphore(value: 0)
+        table.observeEnds { _ in revoked.signal() }
+        let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        try FileIO.ensureDirectory(directory)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let staged = directory.appending(path: "pending")
+        let target = directory.appending(path: "export")
+        try Data([42]).write(to: staged)
+        try table.withPlaintextExport {
+            try #require(table.isCurrent(epoch, fileIDs: ["a"], endOnLock: true))
+            Thread {
+                if screenLock {
+                    table.endForScreenLock()
+                } else {
+                    table.endAll(reason: .lock)
+                }
+                returned.signal()
+            }.start()
+            try #require(revoked.wait(timeout: .now() + 5) == .success)
+            #expect(!table.isCurrent(epoch, fileIDs: ["a"], endOnLock: true))
+            #expect(returned.wait(timeout: .now() + 0.05) == .timedOut)
+            try FileIO.rename(from: staged, to: target)
+        }
+        #expect(returned.wait(timeout: .now() + 5) == .success)
+        #expect(try Data(contentsOf: target) == Data([42]))
     }
 }

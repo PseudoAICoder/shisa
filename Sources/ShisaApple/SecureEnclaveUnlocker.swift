@@ -39,12 +39,12 @@ public struct SecureEnclaveUnlocker: QueuingUnlocker {
         let context = AuthenticationContext(reason: PromptText.reason(for: request, accessSeconds: presentation.accessSeconds),
                                             allowsInteraction: allowsInteraction, request: request)
         let result = await context.authenticate(presentation, onStart: onStart)
+        let selected = result == .approved ? await context.selectedSeconds : nil
         guard result == .approved, !Task.isCancelled else {
             context.invalidate()
             return .refused(Task.isCancelled ? .cancelled : result)
         }
         do {
-            let selected = await context.selectedSeconds
             let seconds = selected == presentation.accessSeconds ? nil : selected
             return .approved(try SecureEnclaveSession(device: device, context: context, accessSeconds: seconds))
         } catch {
@@ -163,7 +163,7 @@ final class SecureEnclaveSession: UnlockSession {
         context.invalidate()
     }
 
-    func unwrapFileKey(_ document: StoreDocument, expectedID: String) throws -> SymmetricKey {
+    func unwrapFileKey(_ document: StoreDocument, expectedID: String) throws -> SecureBytes {
         try StoreCrypto.unwrapFileKey(document, expectedID: expectedID, device: keys)
     }
 }

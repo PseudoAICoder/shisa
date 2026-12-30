@@ -42,7 +42,7 @@ extension ControlClient {
     /// The report of an open vault. Throws the reason when the vault is not open.
     public func openReport(timeout: TimeInterval? = nil) throws -> StatusReport {
         let report = try report(timeout: timeout)
-        if let refusal = report.vault.refusal { throw ClientError(code: refusal.code, message: refusal.message, check: report.vault.check?.reference) }
+        if let refusal = report.clientRefusal { throw ClientError(code: refusal.code, message: refusal.message, check: report.vault.check?.reference) }
         return report
     }
 

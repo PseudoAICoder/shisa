@@ -49,12 +49,12 @@ func removeBackupVersion(from connection: SQLiteConnection) throws {
         let database = fixture.database
         let previous = try VaultDatabase.backupVersion(of: database.connection)
         #expect(throws: Rejected.write) {
-            try database.write { connection in
+            try database.write(.unchanged) { connection in
                 try connection.run("DELETE FROM meta WHERE k = 'created'")
                 throw Rejected.write
             }
         }
-        try database.write { connection in
+        try database.write(.unchanged) { connection in
             try connection.execute("SAVEPOINT pending; DELETE FROM meta WHERE k = 'created'; ROLLBACK TO pending; RELEASE pending")
             try connection.run("UPDATE meta SET v = v WHERE k = 'created'")
             try connection.run("DELETE FROM folders WHERE id = 'missing'")

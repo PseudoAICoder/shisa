@@ -23,14 +23,23 @@ public struct NodeAttributes: Equatable, Sendable {
 public final class VaultVolume: Sendable {
     public static let neverIndexName = ".metadata_never_index"
 
-    enum Target: Equatable {
-        case neverIndex
-        case file(String)
+    struct Target: Sendable {
+        let fileID: String?
+        let generation: UUID
+        var endOnLock = true
     }
 
     struct Handles {
         var next: UInt64 = 1
         var open: [UInt64: Target] = [:]
+
+        mutating func insert(_ target: Target) -> Result<UInt64, Errno> {
+            guard next < .max else { return .failure(Errno(rawValue: EMFILE)) }
+            let handle = next
+            next += 1
+            open[handle] = target
+            return .success(handle)
+        }
     }
 
     private let paths: VaultPaths
@@ -96,35 +105,37 @@ public final class VaultVolume: Sendable {
 
     /// Opens `path` for reading. Protected files go through the gate; the returned handle is the only way to read.
     public func open(path: String, flags: Int32, callerUID: uid_t) -> Result<UInt64, Errno> {
+        openWithGeneration(path: path, flags: flags, callerUID: callerUID).map { $0.handle }
+    }
+
+    func cancelAbandonedOpens() {
+        gate.cancelAbandonedOpens()
+    }
+
+    func openWithGeneration(path: String, flags: Int32, callerUID: uid_t,
+                            canPrompt: @escaping @Sendable () -> Bool = { true }) -> Result<(handle: UInt64, generation: UUID), Errno> {
+        let epoch = grants.approvalEpoch
         let target: Target
-        let gated: (VaultLink, VaultFile)?
+        let readOnly = flags & O_ACCMODE == O_RDONLY && flags & (O_TRUNC | O_CREAT | O_APPEND) == 0
         switch resolve(path) {
         case .missing:
             return .failure(.noSuchFileOrDirectory)
         case .root, .directory:
             return .failure(.isDirectory)
         case .neverIndex:
-            target = .neverIndex
-            gated = nil
+            guard readOnly else { return .failure(.readOnlyFileSystem) }
+            target = Target(fileID: nil, generation: UUID())
         case .file(let link, let file):
-            target = .file(file.id)
-            gated = (link, file)
-        }
-        guard flags & O_ACCMODE == O_RDONLY, flags & (O_TRUNC | O_CREAT | O_APPEND) == 0 else {
-            return .failure(.readOnlyFileSystem)
-        }
-        if let (link, file) = gated {
+            guard readOnly else { return .failure(.readOnlyFileSystem) }
             let reference = FileRef(id: file.id, path: locator.currentPath(link, name: file.name), groups: file.groups)
-            guard gate.open(reference, callerUID: callerUID, companions: { [self] in companions(of: file.id) }) == .granted else {
+            let decision = gate.authorize(reference, callerUID: callerUID, epoch: epoch, canPrompt: canPrompt) { [self] in companions(of: file.id) }
+            guard case .granted(let generation) = decision, let grant = grants.liveEntry(file.id),
+                  grant.generation == generation else {
                 return .failure(.permissionDenied)
             }
+            target = Target(fileID: file.id, generation: generation, endOnLock: grant.endOnLock)
         }
-        return .success(handles.withLock { handles in
-            let handle = handles.next
-            handles.next += 1
-            handles.open[handle] = target
-            return handle
-        })
+        return handles.withLock { $0.insert(target) }.map { ($0, target.generation) }
     }
 
     /// The companions of `fileID` in the current catalog, each at the current path of its first link.
@@ -140,23 +151,38 @@ public final class VaultVolume: Sendable {
     /// Copies up to `buffer.count` bytes at `offset` into `buffer`, only on a handle from `open` and only while the
     /// file's grant is live. Returns the number of bytes copied; never pads.
     public func read(handle: UInt64, offset: Int, into buffer: UnsafeMutableRawBufferPointer) -> Result<Int, Errno> {
-        guard offset >= 0 else { return .failure(.invalidArgument) }
-        switch handles.withLock({ $0.open[handle] }) {
-        case nil:
-            return .failure(.permissionDenied)
-        case .neverIndex:
-            return .success(0)
-        case .file(let id):
-            guard let plaintext = grants.liveGrant(id) else { return .failure(.permissionDenied) }
-            let copied = try? plaintext.withUnsafeBytes { content -> Int in
-                guard offset < content.count, let source = content.baseAddress, let destination = buffer.baseAddress else { return 0 }
-                let count = min(buffer.count, content.count - offset)
-                destination.copyMemory(from: source + offset, byteCount: count)
-                return count
-            }
-            guard let copied else { return .failure(.permissionDenied) }
-            return .success(copied)
+        withReadBytes(handle: handle, offset: offset, length: buffer.count, expectedGeneration: nil) { bytes, _ in
+            if !bytes.isEmpty { buffer.copyMemory(from: bytes) }
         }
+    }
+
+    func withReadBytes(handle: UInt64, offset: Int, length: Int, expectedGeneration: UUID?,
+                       deliver: (UnsafeRawBufferPointer, UUID) throws -> Void) -> Result<Int, Errno> {
+        guard offset >= 0, length >= 0 else { return .failure(.invalidArgument) }
+        guard let target = handles.withLock({ $0.open[handle] }),
+              expectedGeneration == nil || expectedGeneration == target.generation else { return .failure(.permissionDenied) }
+
+        func send(_ bytes: UnsafeRawBufferPointer) -> Result<Int, Errno> {
+            guard handles.withLock({ $0.open[handle] != nil }) else { return .failure(.permissionDenied) }
+            do {
+                try deliver(bytes, target.generation)
+                return .success(bytes.count)
+            } catch let error as Errno {
+                return .failure(error)
+            } catch is CancellationError {
+                return .failure(Errno(rawValue: ECANCELED))
+            } catch {
+                return .failure(Errno(rawValue: EIO))
+            }
+        }
+
+        guard let id = target.fileID else { return send(UnsafeRawBufferPointer(start: nil, count: 0)) }
+        return grants.withLiveBytes(id, generation: target.generation) { content in
+            guard !target.endOnLock || !gate.screenLocked else { return .failure(.permissionDenied) }
+            let start = min(offset, content.count)
+            let end = start + min(length, content.count - start)
+            return send(UnsafeRawBufferPointer(rebasing: content[start..<end]))
+        } ?? .failure(.permissionDenied)
     }
 
     public func release(handle: UInt64) {

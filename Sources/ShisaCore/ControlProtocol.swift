@@ -371,13 +371,21 @@ public enum ControlResponse: Equatable, Sendable {
     case error(code: ControlErrorCode, message: String, check: CheckReference? = nil)
 }
 
+extension StatusReport {
+    package var clientRefusal: (code: ControlErrorCode, message: String)? {
+        guard let refusal = vault.refusal else { return nil }
+        guard let nativeCheck, nativeCheck.blocksMount, nativeCheck.result == vault.check else { return refusal }
+        return (refusal.code, [nativeCheck.detail, nativeCheck.fix].compactMap { $0 }.joined(separator: " "))
+    }
+}
+
 extension ControlResponse {
     /// Why the daemon did not do a request. A `status` of a vault that is not open counts as a refusal too: it carries
     /// the error that each other request gets.
     public var refusal: (code: ControlErrorCode, message: String)? {
         switch self {
         case .error(let code, let message, _): (code, message)
-        case .status(let report): report.vault.refusal
+        case .status(let report): report.clientRefusal
         default: nil
         }
     }

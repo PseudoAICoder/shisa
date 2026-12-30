@@ -31,6 +31,7 @@ final class SQLiteConnection: @unchecked Sendable {
 
     private var openHandle: OpaquePointer?
     private let lock = NSRecursiveLock()
+    private var notifications: [@Sendable () -> Void]?
 
     init(url: URL, mode: SQLiteOpenMode) throws {
         let path = Self.resolvingFolder(of: url)
@@ -173,10 +174,40 @@ final class SQLiteConnection: @unchecked Sendable {
         return rows
     }
 
+    func truncateWAL() throws {
+        try lock.withLock {
+            let handle = try requireHandle()
+            let result = sqlite3_wal_checkpoint_v2(handle, "main", SQLITE_CHECKPOINT_TRUNCATE, nil, nil)
+            guard result == SQLITE_OK else {
+                throw SQLiteError(code: result, message: String(cString: sqlite3_errmsg(handle)))
+            }
+        }
+    }
+
+    func afterTransaction(_ notify: @escaping @Sendable () -> Void) {
+        let queued = lock.withLock {
+            guard notifications != nil else { return false }
+            notifications?.append(notify)
+            return true
+        }
+        if !queued { notify() }
+    }
+
     func transaction<T>(_ body: () throws -> T) throws -> T {
         lock.lock()
-        defer { lock.unlock() }
-        try execute("BEGIN IMMEDIATE")
+        do {
+            try execute("BEGIN IMMEDIATE")
+        } catch {
+            lock.unlock()
+            throw error
+        }
+        notifications = []
+        defer {
+            let pending = notifications
+            notifications = nil
+            lock.unlock()
+            pending?.forEach { $0() }
+        }
         do {
             let value = try body()
             try execute("COMMIT")

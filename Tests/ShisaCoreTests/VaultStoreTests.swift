@@ -337,3 +337,69 @@ extension CrashPoint: CustomTestStringConvertible {
         #expect(try fixture.catalog().links == active.links)
     }
 }
+
+extension VaultStoreTests {
+    @Test func reopenedVaultFilesExcludeClearContentAndKeys() throws {
+        let fixture = try VaultFixture()
+        let id = try fixture.store().protect(fixture.target).file.id
+        let document = try fixture.vault.reopen().document(fileID: id)
+        let key = try StoreCrypto.unwrapFileKey(document, expectedID: id, device: fixture.keys.device)
+        defer { key.wipe() }
+        let output = try StoreCrypto.open(document, expectedID: id, fileKey: key)
+        defer { output.wipe() }
+        #expect(try contents(of: output) == fixture.content)
+
+        let markers = [fixture.content, try contents(of: key), fixture.vault.integrityKey.withUnsafeBytes { Data($0) }]
+        let files = try FileManager.default.contentsOfDirectory(at: fixture.paths.supportDirectory, includingPropertiesForKeys: nil)
+        #expect(files.contains { $0.lastPathComponent == fixture.paths.databaseFile.lastPathComponent })
+        for file in files {
+            let data = try Data(contentsOf: file)
+            for marker in markers {
+                #expect(data.range(of: marker) == nil)
+                #expect(data.range(of: marker.base64EncodedData()) == nil)
+            }
+        }
+    }
+}
+
+extension VaultStoreTests {
+    @Test func failedReviveDoesNotActivateTheOldContent() throws {
+        let fixture = try VaultFixture()
+        let entry = try fixture.store().protect(fixture.target)
+        let deleted = try fixture.store().delete(fileID: entry.file.id)
+        try FileManager.default.removeItem(at: fixture.target)
+        let replacement = fakeContent(13)
+        try writeFile(replacement, at: fixture.target)
+        let connection = fixture.database.connection
+        try connection.execute("""
+            CREATE TRIGGER refuse_version BEFORE INSERT ON versions BEGIN
+                SELECT RAISE(ABORT, 'cannot insert a version');
+            END;
+            """)
+        let previous = try VaultDatabase.backupVersion(of: connection)
+        #expect(throws: VaultDatabaseError.self) { try fixture.store().revive(fileID: entry.file.id, from: fixture.target) }
+        #expect(try VaultDatabase.backupVersion(of: connection) == previous)
+        #expect(try fixture.store().entry(fileID: entry.file.id) == deleted)
+        #expect(try fixture.catalog().versions.isEmpty)
+        #expect(try Data(contentsOf: fixture.target) == replacement)
+    }
+
+    @Test func reimportRevokesOldContentEvenIfLinkRepairFails() throws {
+        let fixture = try VaultFixture()
+        let entry = try fixture.store().protect(fixture.target)
+        let grants = GrantTable()
+        let previous = try SecureBytes(count: 32)
+        grants.add(fileID: entry.file.id, plaintext: previous, source: .open, expiry: .at(.distantFuture))
+        try FileManager.default.removeItem(at: fixture.target)
+        let replacement = fakeContent(77)
+        try writeFile(replacement, at: fixture.target)
+        fixture.database.bind(grants: grants, recordEnd: { _ in }, checkpointFailed: { Issue.record("\($0)") })
+        grants.observeEnds { [target = fixture.target] ended in
+            #expect(ended.map(\.reason) == [.updated])
+            #expect(unlink(target.path) == 0)
+        }
+        #expect(throws: FileIOError.self) { try fixture.store().reimport(fixture.target) }
+        #expect(previous.wiped)
+        #expect(try fixture.vault.decryptBoth(fileID: entry.file.id).0 == replacement)
+    }
+}

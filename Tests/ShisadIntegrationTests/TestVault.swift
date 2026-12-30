@@ -52,9 +52,10 @@ final class TestVault {
         }
     }
 
-    static func make(sizes: [Int], config: Config, start: Bool = true) throws -> TestVault {
+    static func make(sizes: [Int], config: Config, start: Bool = true,
+                     contentForSize: (Int) -> Data = randomData) throws -> TestVault {
         let vault = try TestVault()
-        try vault.session.timings.measure("vault create") { try vault.create(sizes: sizes, config: config) }
+        try vault.session.timings.measure("vault create") { try vault.create(sizes: sizes, config: config, contentForSize: contentForSize) }
         if start { vault.session.restart() }
         return vault
     }
@@ -69,7 +70,7 @@ final class TestVault {
         try? FileManager.default.removeItem(at: root)
     }
 
-    private func create(sizes: [Int], config: Config) throws {
+    private func create(sizes: [Int], config: Config, contentForSize: (Int) -> Data) throws {
         let device = try SoftwareDeviceKey()
         let recovery = try RecoveryKey.generate()
         try device.rawRepresentation.write(to: keyFile)
@@ -85,7 +86,7 @@ final class TestVault {
         for size in sizes {
             let name = "cred-\(size).txt"
             let link = links.appending(path: name)
-            let content = randomData(size)
+            let content = contentForSize(size)
             try content.write(to: link)
             chmod(link.path(percentEncoded: false), 0o600)
             let entry = try store.protect(link)

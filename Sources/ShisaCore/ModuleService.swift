@@ -7,35 +7,66 @@ import System
 /// The items that one module connection has open, by path. `open` and `upgrade` that pass the gate add the path;
 /// `close` removes it. A read needs an open item and a live grant.
 public final class ModuleSession: Sendable {
-    private let handles = Mutex<[String: UInt64]>([:])
+    typealias OpenItem = (handle: UInt64, generation: UUID)
+
+    private struct State {
+        var ended = false
+        var handles: [String: OpenItem] = [:]
+        var pending: [String: PendingOpens<UUID>] = [:]
+    }
+
+    private let state = Mutex(State())
 
     public init() {}
 
-    func keep(_ handle: UInt64, for path: String) -> UInt64? {
-        handles.withLock { handles in
-            let previous = handles[path]
-            handles[path] = handle
-            return previous
+    package func beginOpen(_ path: String) -> UUID? {
+        state.withLock { state in
+            guard !state.ended else { return nil }
+            let ticket = UUID()
+            state.pending[path, default: PendingOpens()].begin(ticket)
+            return ticket
+        }
+    }
+
+    func isPending(_ path: String, ticket: UUID) -> Bool {
+        state.withLock { $0.pending[path]?.contains(ticket) == true }
+    }
+
+    func canPrompt(_ path: String, ticket: UUID) -> Bool {
+        state.withLock { $0.pending[path]?.canPrompt(ticket) == true }
+    }
+
+    func finishOpen(_ path: String, ticket: UUID, item: OpenItem?) -> Result<UInt64?, Errno> {
+        state.withLock { state in
+            let result = state.pending[path]?.finish(ticket, grant: item?.generation)
+            if state.pending[path]?.isEmpty == true { state.pending[path] = nil }
+            guard result == .accepted else { return .failure(Errno(rawValue: ECANCELED)) }
+            guard let item else { return .success(nil) }
+            if state.handles[path]?.generation == item.generation { return .success(item.handle) }
+            return .success(state.handles.updateValue(item, forKey: path)?.handle)
         }
     }
 
     func handle(for path: String) -> UInt64? {
-        handles.withLock { $0[path] }
+        state.withLock { $0.handles[path]?.handle }
     }
 
     func take(_ path: String) -> UInt64? {
-        handles.withLock { $0.removeValue(forKey: path) }
+        state.withLock {
+            $0.pending[path] = nil
+            return $0.handles.removeValue(forKey: path)?.handle
+        }
     }
 
     func takeAll() -> [UInt64] {
-        handles.withLock { handles in
-            defer { handles = [:] }
-            return Array(handles.values)
+        state.withLock { state in
+            defer { state = State(ended: true) }
+            return state.handles.values.map(\.handle)
         }
     }
 
     public var openPaths: [String] {
-        handles.withLock { $0.keys.sorted() }
+        state.withLock { $0.handles.keys.sorted() }
     }
 }
 
@@ -55,10 +86,18 @@ public final class ModuleService: Sendable {
         self.ownerUID = ownerUID
     }
 
-    /// Answers one request. For a read, `deliver` gets the bytes before this returns; the buffer is zeroed after.
+    /// Answers one request. For a read, `deliver` gets the bytes before this returns; the pointer is valid only during that call.
     /// `open` and `upgrade` can block for up to the gate's hold time, so call this off the connection's queue.
     public func handle(_ request: ModuleRequest, session: ModuleSession,
                        deliver: (UnsafeRawBufferPointer) -> Void = { _ in }) -> ModuleReply {
+        handleAuthenticated(request, session: session) { bytes, _ in deliver(bytes) }
+    }
+
+    /// Reports the generation of a successful open. Reads borrow the locked bytes for the duration of delivery.
+    /// The callback must not call the grant table or access the same grant again.
+    public func handleAuthenticated(_ request: ModuleRequest, session: ModuleSession, expectedGeneration: UUID? = nil,
+                                    openTicket: UUID? = nil, opened: (UUID) -> Void = { _ in },
+                                    deliver: (UnsafeRawBufferPointer, UUID) throws -> Void) -> ModuleReply {
         AuditCaller.$role.withValue(.fileSystem) {
             switch request {
             case .hello:
@@ -71,11 +110,15 @@ public final class ModuleService: Sendable {
             case .list(let directory):
                 return list(directory)
             case .open(let path, let caller, let write, _):
-                return open(path, caller: caller, write: write, session: session)
+                guard let ticket = openTicket ?? session.beginOpen(path), session.isPending(path, ticket: ticket) else {
+                    return .failure(errno: ECANCELED)
+                }
+                return open(path, caller: caller, write: write, session: session, ticket: ticket, opened: opened)
             case .read(let path, let offset, let length):
-                return read(path, offset: offset, length: length, session: session, deliver: deliver)
+                return read(path, offset: offset, length: length, session: session, expectedGeneration: expectedGeneration, deliver: deliver)
             case .close(let path, let caller):
                 if let handle = session.take(path) { volume.release(handle: handle) }
+                volume.cancelAbandonedOpens()
                 if let fileID = fileID(path) {
                     audit?.record(.close, file: volume.catalog.displayPath(fileID: fileID), ["uid": .number(Double(caller.realUID))])
                 }
@@ -87,6 +130,7 @@ public final class ModuleService: Sendable {
     /// Releases every item of a module connection that went away.
     public func end(_ session: ModuleSession) {
         for handle in session.takeAll() { volume.release(handle: handle) }
+        volume.cancelAbandonedOpens()
     }
 
     /// The uid that the gate checks: the real uid, or the effective uid when only that one differs from the owner.
@@ -134,28 +178,37 @@ public final class ModuleService: Sendable {
         }
     }
 
-    private func open(_ path: String, caller: ModuleCaller, write: Bool, session: ModuleSession) -> ModuleReply {
-        switch volume.open(path: path, flags: write ? O_RDWR : O_RDONLY, callerUID: gateUID(caller)) {
+    private func open(_ path: String, caller: ModuleCaller, write: Bool, session: ModuleSession,
+                      ticket: UUID, opened: (UUID) -> Void) -> ModuleReply {
+        switch volume.openWithGeneration(path: path, flags: write ? O_RDWR : O_RDONLY, callerUID: gateUID(caller),
+                                         canPrompt: { session.canPrompt(path, ticket: ticket) }) {
         case .failure(let error):
+            if case .failure(let cancelled) = session.finishOpen(path, ticket: ticket, item: nil) {
+                return .failure(errno: cancelled.rawValue)
+            }
             return .failure(errno: error.rawValue)
-        case .success(let handle):
-            if let previous = session.keep(handle, for: path) { volume.release(handle: previous) }
-            return .opened
+        case .success(let item):
+            switch session.finishOpen(path, ticket: ticket, item: item) {
+            case .failure(let error):
+                volume.release(handle: item.handle)
+                return .failure(errno: error.rawValue)
+            case .success(let unused):
+                if let unused { volume.release(handle: unused) }
+                opened(item.generation)
+                return .opened
+            }
         }
     }
 
-    private func read(_ path: String, offset: Int64, length: Int, session: ModuleSession,
-                      deliver: (UnsafeRawBufferPointer) -> Void) -> ModuleReply {
+    private func read(_ path: String, offset: Int64, length: Int, session: ModuleSession, expectedGeneration: UUID?,
+                      deliver: (UnsafeRawBufferPointer, UUID) throws -> Void) -> ModuleReply {
         guard let handle = session.handle(for: path) else { return .failure(errno: EACCES) }
-        guard offset >= 0, length >= 0 else { return .failure(errno: EINVAL) }
-        var buffer = [UInt8](repeating: 0, count: min(length, ModuleWire.maxReadLength))
-        defer { buffer.withUnsafeMutableBytes { _ = memset_s($0.baseAddress, $0.count, 0, $0.count) } }
-        let result = buffer.withUnsafeMutableBytes { volume.read(handle: handle, offset: Int(offset), into: $0) }
-        switch result {
+        guard let start = Int(exactly: offset) else { return .failure(errno: EINVAL) }
+        switch volume.withReadBytes(handle: handle, offset: start, length: min(length, ModuleWire.maxReadLength),
+                                    expectedGeneration: expectedGeneration, deliver: deliver) {
         case .failure(let error):
             return .failure(errno: error.rawValue)
         case .success(let count):
-            buffer.withUnsafeBytes { deliver(UnsafeRawBufferPointer(rebasing: $0.prefix(count))) }
             return .bytes(count: count)
         }
     }

@@ -45,8 +45,11 @@ public protocol EpochKeyProvider: Sendable {
 public struct EpochRefusal: Error, CustomStringConvertible {
     public let check: RuntimeCheck
 
-    public init(_ check: RuntimeCheck) {
+    package let cause: (any Error)?
+
+    public init(_ check: RuntimeCheck, cause: (any Error)? = nil) {
         self.check = check
+        self.cause = cause
     }
 
     public var description: String { check.summary }
@@ -131,7 +134,7 @@ public struct EpochChange: Sendable {
         audit.record(.epochChange, all)
     }
 
-    private func refuse(_ step: Step, _ detail: String, fix: String? = nil) -> EpochRefusal {
+    private func refuse(_ step: Step, _ detail: String, fix: String? = nil, cause: (any Error)? = nil) -> EpochRefusal {
         record(step, "failed", ["detail": .string(detail)])
         let label = InstallLayout().agentLabel
         let defaultFix = "Nothing was lost: the vault stays at epoch \(from), and its keys and store are as they were. "
@@ -139,7 +142,7 @@ public struct EpochChange: Sendable {
             + "If it fails again, keep \(VaultDatabase.fileName) and its copies, and recover the files with "
             + "`shisa recover --key <recovery key>`"
         return EpochRefusal(RuntimeCheck(id: .epochChange, outcome: .doNotMount,
-                                         detail: "step \(step.rawValue): \(detail)", fix: fix ?? defaultFix))
+                                         detail: "step \(step.rawValue): \(detail)", fix: fix ?? defaultFix), cause: cause)
     }
 
     private func attempt<T>(_ step: Step, _ body: () throws -> T) throws -> T {
@@ -153,7 +156,7 @@ public struct EpochChange: Sendable {
             record(step, "waiting", ["detail": .string("the keychain is locked")])
             throw SecretItemError.lockedRetryAfterUnlock
         } catch {
-            throw refuse(step, describeVaultError(error))
+            throw refuse(step, describeVaultError(error), cause: error)
         }
     }
 
@@ -195,7 +198,7 @@ public struct EpochChange: Sendable {
                     throw refuse(.copyIntegrityKey, "the keychain group of epoch \(to) holds another integrity key")
                 }
             } else {
-                try integrityKey.withUnsafeBytes { try newSecrets.add(.integrity, data: Data($0)) }
+                try newSecrets.addIntegrityKey(integrityKey)
                 guard try newSecrets.optionalIntegrityKey() == integrityKey else {
                     throw refuse(.copyIntegrityKey, "the copied integrity key reads back different")
                 }
@@ -341,8 +344,7 @@ public struct EpochChange: Sendable {
               replacement.recipients.filter({ $0.deviceTag == nil })
                 == original.recipients.filter({ $0.deviceTag == nil })
         else { throw refuse(.checkWraps, "file \(id): the new document changes more than the device wrap") }
-        let fileKey = try StoreCrypto.unwrapFileKey(replacement, expectedID: id, device: new)
-        let content = try StoreCrypto.open(replacement, expectedID: id, fileKey: fileKey)
+        let content = try StoreCrypto.decrypt(replacement, expectedID: id, device: new)
         defer { content.wipe() }
         guard content.count == replacement.plaintextSize else { throw refuse(.checkWraps, "file \(id): wrong size") }
     }
@@ -409,11 +411,12 @@ public struct EpochChange: Sendable {
             record(.deleteOldItems, "kept", ["detail": .string(ready)])
             return
         }
+        try newSecrets.upgradeIntegrityKey(matching: integrityKey)
         do {
             try oldSecrets.delete(.deviceMLKEM)
             try reached(.oldItemHalfDeleted)
             try oldSecrets.delete(.deviceP256)
-            try oldSecrets.delete(.integrity)
+            try oldSecrets.deleteIntegrityKey()
         } catch let stop as InjectedStop {
             throw stop
         } catch {

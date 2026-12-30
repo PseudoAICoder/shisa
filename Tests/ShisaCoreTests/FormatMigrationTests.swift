@@ -114,6 +114,19 @@ private struct LegacyVault {
 }
 
 @Suite struct FormatMigrationTests {
+    @Test func aReaderOfThePreviousFormatDoesNotPreventOpeningTheMigratedVault() throws {
+        let legacy = try LegacyVault()
+        try legacy.makeLegacy(format: 4)
+        let reader = try SQLiteConnection(url: legacy.database, mode: .readWrite)
+        defer { reader.close() }
+        try reader.execute("BEGIN; SELECT * FROM meta")
+        let reopened = try legacy.vault.reopen()
+        #expect(try reopened.catalog().file(id: legacy.aws.file.id)?.groups == ["aws"])
+        try reader.execute("ROLLBACK")
+        try VaultDatabase.checkpoint(reopened.connection)
+        #expect(try format(legacy.database) == .blob(Data("5".utf8)))
+    }
+
     @Test func aFormatFourVaultMovesItsGroupsIntoTheGroupTables() throws {
         let legacy = try LegacyVault()
         try legacy.makeLegacy(format: 4)

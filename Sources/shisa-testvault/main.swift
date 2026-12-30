@@ -185,6 +185,9 @@ func fakeService(name: String, log: URL) -> Never {
             xpc_dictionary_set_string(reply, "service", name)
             xpc_dictionary_set_int64(reply, "protocol_min", Int64(controlProtocolVersion))
             xpc_dictionary_set_int64(reply, "protocol_max", Int64(controlProtocolVersion))
+            Curve25519.KeyAgreement.PrivateKey().publicKey.rawRepresentation.withUnsafeBytes {
+                xpc_dictionary_set_data(reply, "share_v1", $0.baseAddress!, $0.count)
+            }
             xpc_connection_send_message(sender, reply)
         }
         xpc_connection_activate(peer)

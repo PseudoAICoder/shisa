@@ -9,8 +9,12 @@ public enum ControlCoding {
     public static let maxMessageBytes = 4 << 20
 
     public static func encode(_ value: some Encodable) throws -> Data {
-        let data = try ShisaJSON.encoder(pretty: false).encode(value)
-        guard data.count <= maxMessageBytes else { throw ControlCodingError.tooLarge(data.count) }
+        var data = try ShisaJSON.encoder(pretty: false).encode(value)
+        guard data.count <= maxMessageBytes else {
+            let count = data.count
+            data.zeroAndClear()
+            throw ControlCodingError.tooLarge(count)
+        }
         return data
     }
 
@@ -18,7 +22,8 @@ public enum ControlCoding {
         guard data.count <= maxMessageBytes else { throw ControlCodingError.tooLarge(data.count) }
         let fields = try fieldCount(in: data)
         let value = try ShisaJSON.decoder().decode(type, from: data)
-        let canonical = try ShisaJSON.encoder(pretty: false).encode(value)
+        var canonical = try ShisaJSON.encoder(pretty: false).encode(value)
+        defer { canonical.zeroAndClear() }
         if canonical != data {
             guard var object = try JSONSerialization.jsonObject(with: data) as? [String: Any],
                   let expected = try JSONSerialization.jsonObject(with: canonical) as? NSDictionary,
@@ -51,7 +56,11 @@ public enum ControlCoding {
         var escaped = false
         var comma = false
         var digit = false
-        guard String(data: data, encoding: .utf8) != nil else { throw ControlCodingError.malformed }
+        do {
+            _ = try UTF8Span(validating: data.span)
+        } catch {
+            throw ControlCodingError.malformed
+        }
         for byte in data {
             if quoted {
                 if escaped { escaped = false }
