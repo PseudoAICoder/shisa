@@ -22,7 +22,15 @@ struct ApprovalPresentationTests {
         let companions = Companions(files: Self.related, groups: ["ops", "aws"])
         let presentation = presentation(reason, companions: companions)
         #expect(presentation.title.contains("5 files"))
-        #expect(presentation.detail.contains("1 hour 1 minute 1 second"))
+        if case .run = reason {
+            #expect(presentation.detail.contains("1 hour 1 minute 1 second"))
+            #expect(presentation.accessSeconds == nil)
+        } else if case .approve = reason {
+            #expect(presentation.accessSeconds == 3661)
+            #expect(presentation.maximumSeconds == 900)
+        } else {
+            #expect(presentation.accessSeconds == 900)
+        }
         #expect(presentation.warning?.contains("Any program running under your account") == true)
         #expect(presentation.sections.first { $0.title == "Requested files" }?.rows == [Self.first.path])
         #expect(presentation.sections.first { $0.title == "Also unlocked" }?.rows == Self.related.map(\.path))
@@ -33,6 +41,20 @@ struct ApprovalPresentationTests {
             #expect(presentation.detail.contains("until the command ends"))
             #expect(!presentation.sections.flatMap(\.rows).contains { $0.contains("secret-argument") || $0.contains("/private/tools") })
         }
+    }
+
+    @Test func accessTimeUsesTheRequestAndRespectsTheConfiguredLimit() {
+        #expect(presentation(.open, seconds: 1).accessSeconds == 1)
+        let open = ApprovalRequest(files: [Self.first], reason: .open, requestedSeconds: 60, created: Date())
+        #expect(PromptText.reason(for: open, accessSeconds: 1).hasSuffix("for 1 second"))
+        #expect(presentation(.approve(), seconds: 75).accessSeconds == 75)
+        #expect(presentation(.unprotect).accessSeconds == nil)
+        let request = ApprovalRequest(files: [Self.first], reason: .approve(), requestedSeconds: 60,
+                                      created: Date(), maximumSeconds: 30)
+        let dialog = ApprovalPresentation(request: request)
+        #expect(dialog.maximumSeconds == 30)
+        #expect(dialog.accessSeconds == 30)
+        #expect(PromptText.reason(for: request, accessSeconds: 15).hasSuffix("for 15 seconds"))
     }
 
     @Test(arguments: [true, false])

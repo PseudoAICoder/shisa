@@ -3,17 +3,18 @@ import Observation
 
 @MainActor
 @Observable
-final class SettingsDialGroup {
+package final class SettingsDialGroup {
+    package init() {}
     private(set) var revision: UInt = 0
     private(set) var animateRestore = false
 
     @discardableResult
-    func stop() -> UInt {
+    package func stop() -> UInt {
         restore(animated: false)
         return revision
     }
 
-    func restore(animated: Bool = true) {
+    package func restore(animated: Bool = true) {
         revision &+= 1
         animateRestore = animated
     }

@@ -204,17 +204,22 @@ final class RecordingReporter: EventReporter {
 @Suite struct RetryNotificationTests {
     @Test func retryApprovalNotifiesOnce() async throws {
         let reporter = RecordingReporter()
-        let fixture = try GateFixture(step: .after(0.1, .approved), settings: GateSettings(mode: .retry, hold: 2, window: 7),
-                                      events: reporter)
+        let fixture = try GateFixture(step: .after(0.1, .approved), settings: GateSettings(mode: .retry, hold: 2, window: 60),
+                                      events: reporter, accessSeconds: 7)
+        let before = Date()
         let entry = fixture.ref(fixture.entries[0])
         #expect(fixture.gate.open(entry, callerUID: getuid()) == .refused(.awaitingApproval))
         var decision = GateDecision.refused(.awaitingApproval)
         let deadline = Date().addingTimeInterval(5)
-        while decision == .refused(.awaitingApproval), Date() < deadline {
+        while decision == .refused(.awaitingApproval) || reporter.drafts.isEmpty, Date() < deadline {
             try await Task.sleep(for: .milliseconds(100))
             decision = fixture.gate.open(entry, callerUID: getuid())
         }
         #expect(decision == .granted)
+        let grant = try #require(fixture.grants.info(entry.id))
+        #expect(grant.until >= before.addingTimeInterval(7))
+        #expect(grant.until <= Date().addingTimeInterval(7))
+        #expect(fixture.lines(.approved).first?["seconds"] == .number(7))
         #expect(reporter.drafts == [.approvedForRetry(entry, windowSeconds: 7)])
         #expect(reporter.drafts.first?.detail == "Approved. Run the command again within 7 s.")
         #expect(reporter.drafts.first?.title == entry.path)

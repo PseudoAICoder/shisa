@@ -9,6 +9,7 @@ import Synchronization
 final class FakeUnlocker: QueuingUnlocker {
     enum Behaviour: Sendable {
         case approve
+        case approveFor(Int)
         case refuse(ApprovalResult)
         case waitForCancel
         case approveAfter(@Sendable () -> Void)
@@ -42,6 +43,8 @@ final class FakeUnlocker: QueuingUnlocker {
         switch behaviour.withLock({ $0 }) {
         case .approve:
             return .approved(SoftwareKeySession(key: deviceKey))
+        case .approveFor(let seconds):
+            return .approved(SoftwareKeySession(key: deviceKey, accessSeconds: seconds))
         case .refuse(let result):
             return .refused(result)
         case .approveAfter(let action):

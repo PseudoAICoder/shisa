@@ -14,6 +14,8 @@ public struct ApprovalPresentation: Sendable {
     public let warning: String?
     public let destructive: Bool
     public let sections: [Section]
+    public private(set) var accessSeconds: Int?
+    public private(set) var maximumSeconds = Config.maxWindowSeconds
 
     public init(title: String, detail: String, warning: String?, destructive: Bool, sections: [Section]) {
         self.title = title
@@ -21,6 +23,12 @@ public struct ApprovalPresentation: Sendable {
         self.warning = warning
         self.destructive = destructive
         self.sections = sections
+    }
+
+    private mutating func setAccessTime(_ request: ApprovalRequest, limit: Int) {
+        let cap = min(limit, max(1, request.maximumSeconds ?? limit))
+        maximumSeconds = min(Config.maxWindowSeconds, cap)
+        accessSeconds = min(cap, max(1, request.requestedSeconds))
     }
 
     public init(request: ApprovalRequest) {
@@ -47,12 +55,14 @@ public struct ApprovalPresentation: Sendable {
         switch request.reason {
         case .open:
             self = presentation("Unlock \(accessCount) for a program?",
-                                "A program tried to open a protected file. This approval allows access for up to \(duration).",
+                                "A program tried to open a protected file.",
                                 warning: accessWarning, sections: requestedFiles)
+            setAccessTime(request, limit: Config.maxWindowSeconds)
         case .approve(let endOnLock):
             self = presentation("Unlock \(accessCount)?",
-                                "This approval allows access for up to \(duration). " + Self.lockPolicy(endOnLock ?? true),
+                                Self.lockPolicy(endOnLock ?? true),
                                 warning: accessWarning, sections: requestedFiles)
+            setAccessTime(request, limit: Config.maxCapSeconds)
         case .run(let commandLine, let endOnLock):
             self = presentation("Unlock \(accessCount) for a command?",
                                 "Access lasts until the command ends, for up to \(duration). " + Self.lockPolicy(endOnLock ?? false),

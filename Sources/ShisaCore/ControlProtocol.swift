@@ -691,17 +691,19 @@ public struct ApprovalRequest: Codable, Equatable, Sendable {
     public let companions: Companions
     public let reason: Reason
     public let requestedSeconds: Int
+    public let maximumSeconds: Int?
     public let created: Date
     /// Folder watches that the same unprotect approval stops.
     public let foldersToUnwatch: [String]?
 
     public init(id: UUID = UUID(), files: [FileRef], companions: Companions = .none, reason: Reason, requestedSeconds: Int,
-                created: Date, foldersToUnwatch: [String]? = nil) {
+                created: Date, maximumSeconds: Int? = nil, foldersToUnwatch: [String]? = nil) {
         self.id = id
         self.files = files
         self.companions = companions
         self.reason = reason
         self.requestedSeconds = requestedSeconds
+        self.maximumSeconds = maximumSeconds
         self.created = created
         self.foldersToUnwatch = foldersToUnwatch
     }

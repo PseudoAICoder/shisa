@@ -1,3 +1,4 @@
+@testable import ShisaDial
 import Testing
 @testable import ShisaAppKit
 

@@ -2,6 +2,7 @@ import AppKit
 import LocalAuthentication
 import LocalAuthenticationEmbeddedUI
 import ShisaCore
+import ShisaDial
 import SwiftUI
 
 struct ApprovalView: View {
@@ -15,6 +16,14 @@ struct ApprovalView: View {
     let context: LAContext?
     let fallback: () -> Void
     let cancel: () -> Void
+    let changeSeconds: (Int) -> Void
+    @State var selection: Int? = nil
+    @State private var dials = SettingsDialGroup()
+
+    private func select(_ seconds: Int) {
+        selection = seconds
+        changeSeconds(seconds)
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
@@ -43,6 +52,30 @@ struct ApprovalView: View {
                 .clipShape(RoundedRectangle(cornerRadius: 10))
                 .background(.background, in: RoundedRectangle(cornerRadius: 10))
                 .overlay(RoundedRectangle(cornerRadius: 10).stroke(.separator))
+            }
+            if let initial = presentation.accessSeconds {
+                let seconds = selection ?? initial
+                HStack(spacing: 12) {
+                    Text("Access time").fontWeight(.medium)
+                    Spacer()
+                    if seconds > presentation.maximumSeconds {
+                        Text(PromptText.duration(seconds: seconds))
+                        Button("Shorten to 15 min") { select(presentation.maximumSeconds) }
+                    } else {
+                        if initial > presentation.maximumSeconds {
+                            Button("Restore") { select(initial) }
+                        }
+                        Text(SettingsDial.Unit.seconds.description(seconds)).monospacedDigit()
+                        SettingsDial(title: "Access time", unit: .seconds, value: seconds,
+                                     defaultValue: min(initial, presentation.maximumSeconds), savedValue: nil,
+                                     maximum: presentation.maximumSeconds, group: dials) { value in
+                            guard (selection ?? initial) <= presentation.maximumSeconds else { return }
+                            select(value)
+                        }
+                        .frame(width: 120, height: 28)
+                        .help("Drag left or right to change the time for this approval only.")
+                    }
+                }
             }
             if let warning = presentation.warning {
                 HStack(alignment: .firstTextBaseline, spacing: 6) {

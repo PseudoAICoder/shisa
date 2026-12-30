@@ -1,11 +1,11 @@
 import AppKit
 import SwiftUI
 
-struct SettingsDial: NSViewRepresentable {
-    enum Unit {
+package struct SettingsDial: NSViewRepresentable {
+    package enum Unit {
         case seconds, hours, backups
 
-        func description(_ value: Int) -> String {
+        package func description(_ value: Int) -> String {
             let name = switch self {
             case .seconds: value == 1 ? "second" : "seconds"
             case .hours: value == 1 ? "hour" : "hours"
@@ -25,21 +25,33 @@ struct SettingsDial: NSViewRepresentable {
     let change: (Int) -> Void
     @Environment(\.isEnabled) private var enabled
 
-    func makeNSView(context: Context) -> DialView {
+    package init(title: String, unit: Unit, value: Int, defaultValue: Int, savedValue: Int?,
+                 maximum: Int, group: SettingsDialGroup, change: @escaping (Int) -> Void) {
+        self.title = title
+        self.unit = unit
+        self.value = value
+        self.defaultValue = defaultValue
+        self.savedValue = savedValue
+        self.maximum = maximum
+        self.group = group
+        self.change = change
+    }
+
+    package func makeNSView(context: Context) -> DialView {
         DialView()
     }
 
-    func updateNSView(_ view: DialView, context: Context) {
+    package func updateNSView(_ view: DialView, context: Context) {
         view.configure(title: title, unit: unit, value: value, defaultValue: defaultValue, savedValue: savedValue,
                        maximum: maximum, revision: group.revision, animateRestore: group.animateRestore,
                        enabled: enabled, begin: group.stop, change: change)
     }
 
-    static func dismantleNSView(_ view: DialView, coordinator: ()) {
+    package static func dismantleNSView(_ view: DialView, coordinator: ()) {
         view.stop()
     }
 
-    final class DialView: NSView {
+    package final class DialView: NSView {
         private var motion = SettingsDialMotion()
         private var value = 1
         private var unit: Unit = .seconds
@@ -60,8 +72,8 @@ struct SettingsDial: NSViewRepresentable {
         private var begin: () -> UInt = { 0 }
         private var change: (Int) -> Void = { _ in }
 
-        override var acceptsFirstResponder: Bool { enabled }
-        override var focusRingMaskBounds: NSRect { bounds.insetBy(dx: 1, dy: 2) }
+        package override var acceptsFirstResponder: Bool { enabled }
+        package override var focusRingMaskBounds: NSRect { bounds.insetBy(dx: 1, dy: 2) }
 
         func configure(title: String, unit: Unit, value: Int, defaultValue: Int, savedValue: Int?,
                        maximum: Int, revision: UInt, animateRestore: Bool, enabled: Bool,
@@ -96,11 +108,11 @@ struct SettingsDial: NSViewRepresentable {
             needsDisplay = true
         }
 
-        override func resetCursorRects() {
+        package override func resetCursorRects() {
             if enabled { addCursorRect(bounds, cursor: .openHand) }
         }
 
-        override func viewWillMove(toWindow newWindow: NSWindow?) {
+        package override func viewWillMove(toWindow newWindow: NSWindow?) {
             stop()
             NotificationCenter.default.removeObserver(self)
             if let newWindow {
@@ -114,12 +126,12 @@ struct SettingsDial: NSViewRepresentable {
             super.viewWillMove(toWindow: newWindow)
         }
 
-        override func viewDidHide() {
+        package override func viewDidHide() {
             stop()
             super.viewDidHide()
         }
 
-        override func mouseDown(with event: NSEvent) {
+        package override func mouseDown(with event: NSEvent) {
             guard enabled else { return }
             startInput()
             window?.makeFirstResponder(self)
@@ -130,13 +142,13 @@ struct SettingsDial: NSViewRepresentable {
             }
         }
 
-        override func mouseDragged(with event: NSEvent) {
+        package override func mouseDragged(with event: NSEvent) {
             guard dragging else { return }
             let next = motion.drag(event.deltaX, at: event.timestamp, seconds: value, maximum: maximum)
             update(next)
         }
 
-        override func mouseUp(with event: NSEvent) {
+        package override func mouseUp(with event: NSEvent) {
             guard dragging else { return }
             restorePointer()
             motion.release(at: event.timestamp)
@@ -175,7 +187,7 @@ struct SettingsDial: NSViewRepresentable {
             animate()
         }
 
-        override func scrollWheel(with event: NSEvent) {
+        package override func scrollWheel(with event: NSEvent) {
             let momentum = !event.momentumPhase.isEmpty
             let delta = event.scrollingDeltaX
             let horizontal = delta != 0 && abs(delta) >= abs(event.scrollingDeltaY)
@@ -210,7 +222,7 @@ struct SettingsDial: NSViewRepresentable {
             }
         }
 
-        override func keyDown(with event: NSEvent) {
+        package override func keyDown(with event: NSEvent) {
             switch event.specialKey {
             case .leftArrow, .downArrow: adjust(increasing: false)
             case .rightArrow, .upArrow: adjust(increasing: true)
@@ -220,24 +232,24 @@ struct SettingsDial: NSViewRepresentable {
             }
         }
 
-        override func cancelOperation(_ sender: Any?) {
+        package override func cancelOperation(_ sender: Any?) {
             if dragging || animationTimer != nil || trackingScroll { stop() }
             else { super.cancelOperation(sender) }
         }
 
-        override func accessibilityPerformIncrement() -> Bool {
+        package override func accessibilityPerformIncrement() -> Bool {
             adjust(increasing: true)
         }
 
-        override func accessibilityPerformDecrement() -> Bool {
+        package override func accessibilityPerformDecrement() -> Bool {
             adjust(increasing: false)
         }
 
-        override func drawFocusRingMask() {
+        package override func drawFocusRingMask() {
             NSBezierPath(roundedRect: focusRingMaskBounds, xRadius: 4, yRadius: 4).fill()
         }
 
-        override func draw(_ dirtyRect: NSRect) {
+        package override func draw(_ dirtyRect: NSRect) {
             let frame = focusRingMaskBounds
             let bezel = NSBezierPath(roundedRect: frame, xRadius: 4, yRadius: 4)
             let isLight = effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .aqua

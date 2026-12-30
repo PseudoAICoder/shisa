@@ -35,14 +35,18 @@ public struct SecureEnclaveUnlocker: QueuingUnlocker {
     }
 
     public func unlock(_ request: ApprovalRequest, onStart: @Sendable () -> Void) async -> UnlockOutcome {
-        let context = AuthenticationContext(reason: PromptText.reason(for: request), allowsInteraction: allowsInteraction)
-        let result = await context.authenticate(ApprovalPresentation(request: request), onStart: onStart)
+        let presentation = ApprovalPresentation(request: request)
+        let context = AuthenticationContext(reason: PromptText.reason(for: request, accessSeconds: presentation.accessSeconds),
+                                            allowsInteraction: allowsInteraction, request: request)
+        let result = await context.authenticate(presentation, onStart: onStart)
         guard result == .approved, !Task.isCancelled else {
             context.invalidate()
             return .refused(Task.isCancelled ? .cancelled : result)
         }
         do {
-            return .approved(try SecureEnclaveSession(device: device, context: context))
+            let selected = await context.selectedSeconds
+            let seconds = selected == presentation.accessSeconds ? nil : selected
+            return .approved(try SecureEnclaveSession(device: device, context: context, accessSeconds: seconds))
         } catch {
             context.invalidate()
             return .refused(.failed(message: DeviceKey.isLocked(error) ? SecretItemError.lockedRetryAfterUnlock.description : "The device key could not be opened."))
@@ -67,16 +71,17 @@ public struct SecureEnclaveUnlocker: QueuingUnlocker {
 }
 
 final class AuthenticationContext: Sendable {
+    @MainActor var selectedSeconds: Int?
     private let context: Mutex<LAContext>
-    let reason: String
+    private let request: ApprovalRequest?
     let allowsInteraction: Bool
 
-    init(reason: String, allowsInteraction: Bool) {
+    init(reason: String, allowsInteraction: Bool, request: ApprovalRequest? = nil) {
         let context = LAContext()
         context.localizedReason = reason
         context.interactionNotAllowed = !allowsInteraction
         self.context = Mutex(context)
-        self.reason = reason
+        self.request = request
         self.allowsInteraction = allowsInteraction
     }
 
@@ -102,8 +107,11 @@ final class AuthenticationContext: Sendable {
         }
     }
 
-    func useSystemDialog() {
+    @MainActor func useSystemDialog() {
+        let selectedSeconds = self.selectedSeconds
         context.withLock {
+            var reason = $0.localizedReason
+            if let request { reason = PromptText.reason(for: request, accessSeconds: selectedSeconds) }
             $0.invalidate()
             $0 = LAContext()
             $0.localizedReason = reason
@@ -120,7 +128,7 @@ final class AuthenticationContext: Sendable {
                 reply(.screenLocked)
                 return
             }
-            context.evaluateAccessControl(accessControl, operation: .useKeyKeyExchange, localizedReason: reason) { success, error in
+            context.evaluateAccessControl(accessControl, operation: .useKeyKeyExchange, localizedReason: context.localizedReason) { success, error in
                 reply(success ? .approved : SecureEnclaveUnlocker.result(of: error))
             }
         }
@@ -143,7 +151,10 @@ final class SecureEnclaveSession: UnlockSession {
     private let keys: SecureEnclaveDeviceSecret
     private let context: AuthenticationContext
 
-    init(device: DeviceKey, context: AuthenticationContext) throws {
+    let accessSeconds: Int?
+
+    init(device: DeviceKey, context: AuthenticationContext, accessSeconds: Int? = nil) throws {
+        self.accessSeconds = accessSeconds
         self.keys = try context.loadKeys(device)
         self.context = context
     }
