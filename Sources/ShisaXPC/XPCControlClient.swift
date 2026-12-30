@@ -30,7 +30,7 @@ public enum XPCControlClientError: Error, Equatable, CustomStringConvertible {
 }
 
 /// A client of the control channel (install spec 8). It sets the daemon requirement on the connection and sends
-/// a request only after the reply to `hello`, which holds only the protocol version, arrived and passed that requirement, because a fake
+/// a request only after the reply to `hello`, which carries the version and public key, arrived and passed that requirement, because a fake
 /// service with the daemon's name still receives every message that is sent to it. A program that leaves more than 1000
 /// messages unread loses the connection: it can still read those, and then gets `XPCControlClientError.closed`.
 public final class XPCControlClient: @unchecked Sendable {
@@ -73,29 +73,33 @@ public final class XPCControlClient: @unchecked Sendable {
     }
 
     deinit {
+        inbox.close()
         xpc_connection_cancel(connection)
     }
 
     public static func connect(_ endpoint: ControlEndpoint, helloTimeout: TimeInterval = helloTimeout) throws -> XPCControlClient {
-        let hello = ControlWire.hello()
+        let handshake = ControlHandshake()
+        let hello = ControlWire.hello(share: handshake.share)
         #if DEBUG
         if endpoint.peerCheck == .off, let role = ProcessInfo.processInfo.environment[ControlEndpoint.testRoleVariable], !role.isEmpty {
             xpc_dictionary_set_string(hello, ControlWire.testRoleKey, role)
         }
         #endif
-        return try connect(to: .machService(endpoint.serviceName), peerCheck: endpoint.peerCheck, hello: hello, helloTimeout: helloTimeout)
+        return try connect(to: .machService(endpoint.serviceName), peerCheck: endpoint.peerCheck, hello: hello, handshake: handshake, helloTimeout: helloTimeout)
     }
 
     #if DEBUG
     public static func connect(to target: Target, peerCheck: PeerCheck, testRole: CallerRole = .cli,
                                helloTimeout: TimeInterval = helloTimeout) throws -> XPCControlClient {
-        let hello = ControlWire.hello()
+        let handshake = ControlHandshake()
+        let hello = ControlWire.hello(share: handshake.share)
         if testRole != .cli { xpc_dictionary_set_string(hello, ControlWire.testRoleKey, testRole.description) }
-        return try connect(to: target, peerCheck: peerCheck, hello: hello, helloTimeout: helloTimeout)
+        return try connect(to: target, peerCheck: peerCheck, hello: hello, handshake: handshake, helloTimeout: helloTimeout)
     }
     #endif
 
-    static func connect(to target: Target, peerCheck: PeerCheck, hello: xpc_object_t, helloTimeout: TimeInterval) throws -> XPCControlClient {
+    private static func connect(to target: Target, peerCheck: PeerCheck, hello: xpc_object_t,
+                                handshake: ControlHandshake, helloTimeout: TimeInterval) throws -> XPCControlClient {
         let connection = target.makeConnection(queue: nil)
         guard peerCheck.apply(to: connection) else {
             XPCText.refuse(connection)
@@ -116,6 +120,11 @@ public final class XPCControlClient: @unchecked Sendable {
             guard supported.contains(controlProtocolVersion) else {
                 throw XPCControlClientError.unsupportedVersion(supported: supported)
             }
+            guard let share = ControlWire.share(in: reply),
+                  let transport = try? handshake.establish(peer: share, service: target.name, version: controlProtocolVersion,
+                                                           supported: supported, initiator: true)
+            else { throw XPCControlClientError.notGenuine("cannot establish the encrypted connection") }
+            try inbox.install(transport)
             return client
         } catch {
             client.close()
@@ -124,14 +133,20 @@ public final class XPCControlClient: @unchecked Sendable {
     }
 
     public func send(_ request: ControlRequest) throws {
-        let data: Data
+        var data: Data
         do {
             data = try ControlCoding.encode(request)
         } catch ControlCodingError.tooLarge(let count) {
             throw XPCControlClientError.tooLarge(count)
         }
-        try inbox.begin(request.operation)
-        xpc_connection_send_message(connection, ControlWire.message(.request, data: data))
+        defer { data.zeroAndClear() }
+        do {
+            let message = try inbox.begin(request.operation, data: data)
+            xpc_connection_send_message(connection, message)
+        } catch XPCControlClientError.closed {
+            close()
+            throw XPCControlClientError.closed
+        }
     }
 
     /// The next response. Waits without limit when `timeout` is nil.
@@ -159,6 +174,7 @@ public final class XPCControlClient: @unchecked Sendable {
     }
 
     public func close() {
+        inbox.close()
         xpc_connection_cancel(connection)
     }
 }
@@ -213,6 +229,7 @@ final class Inbox: @unchecked Sendable {
     private let condition = NSCondition()
     private var phase = Phase.greeting
     private var greeting: xpc_object_t?
+    private var transport: ControlTransport?
     private var pending: ControlOperation?
     private var replies: [ControlResponse] = []
     private var events: [Event] = []
@@ -233,21 +250,47 @@ final class Inbox: @unchecked Sendable {
         return greeting
     }
 
-    func begin(_ operation: ControlOperation) throws {
+    func install(_ transport: ControlTransport) throws {
+        condition.lock()
+        defer { condition.unlock() }
+        if let failure { throw failure }
+        self.transport = transport
+    }
+
+    func close() {
+        condition.lock()
+        defer { condition.unlock() }
+        transport?.close()
+        transport = nil
+        if failure == nil { failure = .closed }
+        condition.broadcast()
+    }
+
+    func begin(_ operation: ControlOperation, data: Data) throws -> xpc_object_t {
         condition.lock()
         defer { condition.unlock() }
         if let failure { throw failure }
         guard pending == nil, replies.isEmpty, phase == .ready || (phase == .stream && operation == .shown) else {
             throw XPCControlClientError.unreadable("unexpected request for this connection")
         }
+        guard let message = try? transport?.seal(data) else {
+            transport?.close()
+            failure = .closed
+            condition.broadcast()
+            throw XPCControlClientError.closed
+        }
         pending = operation
+        return message
     }
 
     func accept(_ message: xpc_object_t) -> Bool {
         condition.lock()
         defer { condition.unlock() }
         guard failure == nil else { return true }
-        defer { condition.broadcast() }
+        defer {
+            if failure != nil { transport?.close() }
+            condition.broadcast()
+        }
         guard xpc_get_type(message) == XPC_TYPE_DICTIONARY else {
             failure = phase == .greeting ? .notGenuine(XPCText.describe(message)) : .closed
             return true
@@ -257,17 +300,10 @@ final class Inbox: @unchecked Sendable {
             phase = .ready
             return true
         }
-        switch ControlWire.payload(of: message, expecting: .response, limit: ControlCoding.maxMessageBytes) {
-        case .tooLarge(let count):
-            failure = .tooLarge(count)
-        case .malformed:
-            failure = .unreadable("malformed message")
-        case .data(let data):
-            guard let decoded = try? ControlCoding.decode(ControlResponse.self, from: data),
-                  let response = ControlWire.response(decoded, withEvidenceFrom: message), record(response) else {
-                failure = .unreadable("invalid response for this connection")
-                return false
-            }
+        guard let response = try? transport?.open(message, limit: ControlCoding.maxMessageBytes, decode: ControlWire.response),
+              record(response) else {
+            failure = .unreadable("invalid response for this connection")
+            return false
         }
         return failure == nil
     }

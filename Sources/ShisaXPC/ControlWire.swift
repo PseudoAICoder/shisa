@@ -2,13 +2,10 @@ import Foundation
 import ShisaCore
 import XPC
 
-/// The XPC messages of the control channel (install spec 8). A `hello` has its kind and the protocol version of the
-/// client. The reply has the name of the service and the range of versions that the daemon supports for the client's
-/// role. A request or response has its kind and one `data` value that holds the `ControlProtocol` JSON.
 enum ControlWire {
     static let kindKey = "kind"
     static let dataKey = "data"
-    static let nativeCheckKey = "native_check"
+    static let shareKey = "share_v1"
     private static let maxNativeCheckBytes = 16 << 10
     static let serviceKey = "service"
     static let versionKey = "protocol"
@@ -22,22 +19,22 @@ enum ControlWire {
         case hello, request, response
     }
 
-    enum Payload {
-        case data(Data)
-        case tooLarge(Int)
-        case malformed
-    }
-
-    static func hello(version: Int = controlProtocolVersion) -> xpc_object_t {
+    static func hello(version: Int = controlProtocolVersion, share: Data) -> xpc_object_t {
         let message = xpc_dictionary_create(nil, nil, 0)
         xpc_dictionary_set_string(message, kindKey, Kind.hello.rawValue)
         xpc_dictionary_set_int64(message, versionKey, Int64(version))
+        ModuleTransport.set(share, shareKey, on: message)
         return message
+    }
+
+    static func share(in message: xpc_object_t) -> Data? {
+        guard let data = ModuleTransport.data(message, shareKey, limit: 32), data.count == 32 else { return nil }
+        return data
     }
 
     static func offer(in message: xpc_object_t) -> ControlHello? {
         guard kind(of: message) == .hello, let version = int(message, versionKey), version > 0 else { return nil }
-        var count = 2
+        var count = 3
         #if DEBUG
         if xpc_dictionary_get_value(message, testRoleKey) != nil {
             guard testRole(of: message) != nil else { return nil }
@@ -54,73 +51,77 @@ enum ControlWire {
     }
     #endif
 
-    static func helloReply(service: String, versions: ClosedRange<Int>) -> xpc_object_t {
+    static func helloReply(service: String, versions: ClosedRange<Int>, share: Data) -> xpc_object_t {
         let message = xpc_dictionary_create(nil, nil, 0)
         xpc_dictionary_set_string(message, kindKey, Kind.hello.rawValue)
         xpc_dictionary_set_string(message, serviceKey, service)
         xpc_dictionary_set_int64(message, oldestVersionKey, Int64(versions.lowerBound))
         xpc_dictionary_set_int64(message, newestVersionKey, Int64(versions.upperBound))
+        ModuleTransport.set(share, shareKey, on: message)
         return message
     }
 
     /// The versions that the daemon supports, or nil when `message` is not the reply of `service` to a `hello`.
     static func versions(inHelloReply message: xpc_object_t, service: String) -> ClosedRange<Int>? {
-        guard xpc_get_type(message) == XPC_TYPE_DICTIONARY, xpc_dictionary_get_count(message) == 4, kind(of: message) == .hello,
+        guard xpc_get_type(message) == XPC_TYPE_DICTIONARY, xpc_dictionary_get_count(message) == 5, kind(of: message) == .hello,
               string(message, serviceKey) == service, let oldest = int(message, oldestVersionKey), let newest = int(message, newestVersionKey),
               oldest > 0, oldest <= newest
         else { return nil }
         return oldest...newest
     }
 
-    static func message(_ kind: Kind, data: Data, nativeCheck: RuntimeCheck? = nil) -> xpc_object_t {
+    static func message(_ kind: Kind, data: Data) -> xpc_object_t {
         let message = xpc_dictionary_create(nil, nil, 0)
         xpc_dictionary_set_string(message, kindKey, kind.rawValue)
-        let value = data.withUnsafeBytes { bytes in
-            bytes.baseAddress.map { xpc_data_create($0, bytes.count) } ?? xpc_data_create(nil, 0)
-        }
-        xpc_dictionary_set_value(message, dataKey, value)
-        if kind == .response, let check = nativeCheck,
-           fitsNativeCheck(id: check.id.rawValue, detail: check.detail, fix: check.fix, payloadBytes: data.count) {
-            let evidence = xpc_dictionary_create(nil, nil, 0)
-            xpc_dictionary_set_string(evidence, "id", check.id.rawValue)
-            xpc_dictionary_set_string(evidence, "detail", check.detail)
-            if let fix = check.fix { xpc_dictionary_set_string(evidence, "fix", fix) }
-            xpc_dictionary_set_value(message, nativeCheckKey, evidence)
-        }
+        ModuleTransport.set(data, dataKey, on: message)
         return message
     }
 
-    static func payload(of message: xpc_object_t, expecting expected: Kind, limit: Int) -> Payload {
+    static func payload(of message: xpc_object_t, expecting expected: Kind, limit: Int) throws -> Data {
         guard xpc_get_type(message) == XPC_TYPE_DICTIONARY, kind(of: message) == expected,
-              let value = xpc_dictionary_get_value(message, dataKey), xpc_get_type(value) == XPC_TYPE_DATA
-        else { return .malformed }
-        let hasEvidence = expected == .response && xpc_dictionary_get_value(message, nativeCheckKey) != nil
-        guard xpc_dictionary_get_count(message) == (hasEvidence ? 3 : 2) else { return .malformed }
-        let length = xpc_data_get_length(value)
-        guard length <= limit else { return .tooLarge(length) }
-        guard length > 0, let bytes = xpc_data_get_bytes_ptr(value) else { return .data(Data()) }
-        return .data(Data(bytes: bytes, count: length))
+              xpc_dictionary_get_count(message) == 2,
+              let data = ModuleTransport.data(message, dataKey, limit: limit)
+        else { throw ControlCodingError.malformed }
+        return data
     }
 
-    static func response(_ response: ControlResponse, withEvidenceFrom message: xpc_object_t) -> ControlResponse? {
-        guard let evidence = xpc_dictionary_get_value(message, nativeCheckKey) else { return response }
-        guard case .status(var report) = response, xpc_get_type(evidence) == XPC_TYPE_DICTIONARY,
-              let rawID = string(evidence, "id", limit: maxNativeCheckBytes), let id = CheckID(rawValue: rawID),
-              let detail = string(evidence, "detail", limit: maxNativeCheckBytes),
-              report.checks.contains(where: { $0.reference == CheckReference(id) && $0.status == .fail }),
-              let data = xpc_dictionary_get_value(message, dataKey), xpc_get_type(data) == XPC_TYPE_DATA
-        else { return nil }
-        let fix = string(evidence, "fix", limit: maxNativeCheckBytes)
-        guard xpc_dictionary_get_count(evidence) == (fix == nil ? 2 : 3),
-              fitsNativeCheck(id: rawID, detail: detail, fix: fix, payloadBytes: xpc_data_get_length(data))
-        else { return nil }
-        report.nativeCheck = RuntimeCheck(id: id, outcome: .doNotMount, detail: detail, fix: fix)
+    private struct Evidence: Codable {
+        let id: CheckID
+        let detail: String
+        let fix: String?
+    }
+
+    static func appendEvidence(_ check: RuntimeCheck?, to data: inout Data) throws {
+        guard let check, check.detail.utf8.count <= maxNativeCheckBytes, (check.fix?.utf8.count ?? 0) <= maxNativeCheckBytes else { return }
+        var evidence = try ControlCoding.encode(Evidence(id: check.id, detail: check.detail, fix: check.fix))
+        defer { evidence.zeroAndClear() }
+        guard evidence.count <= maxNativeCheckBytes, data.count + evidence.count + 1 <= ControlCoding.maxMessageBytes else { return }
+        var frame = Data(capacity: data.count + evidence.count + 1)
+        frame.append(data)
+        frame.append(0)
+        frame.append(evidence)
+        data.zeroAndClear()
+        data = frame
+    }
+
+    static func splitResponse(_ data: Data) throws -> (json: Data, evidence: Data) {
+        guard data.count <= ControlCoding.maxMessageBytes else { throw ControlCodingError.malformed }
+        guard let separator = data.firstIndex(of: 0) else { return (data, Data()) }
+        let evidence = data.suffix(from: data.index(after: separator))
+        guard !evidence.isEmpty, evidence.count <= maxNativeCheckBytes else { throw ControlCodingError.malformed }
+        return (data.prefix(upTo: separator), evidence)
+    }
+
+    static func response(from data: Data) throws -> ControlResponse {
+        let parts = try splitResponse(data)
+        let response = try ControlCoding.decode(ControlResponse.self, from: parts.json)
+        guard !parts.evidence.isEmpty else { return response }
+        let evidence = try ControlCoding.decode(Evidence.self, from: parts.evidence)
+        guard case .status(var report) = response,
+              report.checks.contains(where: { $0.reference == CheckReference(evidence.id) && $0.status == .fail })
+        else { throw ControlCodingError.malformed }
+        report.nativeCheck = RuntimeCheck(id: evidence.id, outcome: .doNotMount, detail: evidence.detail, fix: evidence.fix)
         return .status(report)
-    }
-
-    private static func fitsNativeCheck(id: String, detail: String, fix: String?, payloadBytes: Int) -> Bool {
-        let bytes = id.utf8.count + detail.utf8.count + (fix?.utf8.count ?? 0)
-        return bytes <= maxNativeCheckBytes && bytes <= ControlCoding.maxMessageBytes - payloadBytes
     }
 
     static func kind(of message: xpc_object_t) -> Kind? {
@@ -132,9 +133,9 @@ enum ControlWire {
         return Int(xpc_int64_get_value(value))
     }
 
-    private static func string(_ message: xpc_object_t, _ key: String, limit: Int = Int.max) -> String? {
+    private static func string(_ message: xpc_object_t, _ key: String) -> String? {
         guard let value = xpc_dictionary_get_value(message, key), xpc_get_type(value) == XPC_TYPE_STRING,
-              xpc_string_get_length(value) <= limit, let pointer = xpc_string_get_string_ptr(value)
+              let pointer = xpc_string_get_string_ptr(value)
         else { return nil }
         return String(cString: pointer)
     }

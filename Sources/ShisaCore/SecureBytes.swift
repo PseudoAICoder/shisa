@@ -29,7 +29,17 @@ final class LockedMemoryBudget: @unchecked Sendable {
 
 /// Plaintext held in page-aligned, `mlock`ed memory that is zeroed on `wipe()` and on release.
 public final class SecureBytes: @unchecked Sendable {
-    private static let budget = LockedMemoryBudget(limit: 64 * 1024 * 1024)
+    private static let budget = LockedMemoryBudget(limit: 57 * 1024 * 1024)
+    private static let controlBudget = LockedMemoryBudget(limit: 7 * 1024 * 1024)
+
+    package convenience init(controlCount count: Int) throws {
+        try self.init(count: count, budget: count <= 65536 ? Self.controlBudget : Self.budget)
+    }
+
+    package convenience init(copyingForControl bytes: UnsafeRawBufferPointer) throws {
+        try self.init(controlCount: bytes.count)
+        try copy(from: bytes)
+    }
     public let count: Int
     private var base: UnsafeMutableRawPointer?
     private let mappedLength: Int
@@ -130,7 +140,7 @@ public final class SecureBytes: @unchecked Sendable {
 }
 
 extension Data {
-    mutating func zeroAndClear() {
+    package mutating func zeroAndClear() {
         withUnsafeMutableBytes { buffer in
             if let pointer = buffer.baseAddress, buffer.count > 0 {
                 _ = memset_s(pointer, buffer.count, 0, buffer.count)

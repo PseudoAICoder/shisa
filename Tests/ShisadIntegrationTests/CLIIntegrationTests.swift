@@ -466,8 +466,8 @@ extension Integration {
             }
             for message in received {
                 #expect(message["kind"] as? String == "hello")
-                #expect(message["keys"] as? [String] == ["kind", "protocol"])
-                #expect(message["data_bytes"] as? Int == 0)
+                #expect(message["keys"] as? [String] == ["kind", "protocol", "share_v1"])
+                #expect(message["data_bytes"] as? Int == 32)
             }
         }
     }

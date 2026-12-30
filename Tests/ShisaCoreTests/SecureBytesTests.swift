@@ -71,3 +71,19 @@ import Testing
         #expect(replacement.count == pageSize * 4)
     }
 }
+
+extension SecureBytesTests {
+    @Test func controlReserveCoversBothRolesAndTheirLockSlots() async throws {
+        _ = try await #require(processExitsWith: .exitCode(0)) {
+            var buffers = [SecureBytes]()
+            for _ in 0..<66 {
+                buffers.append(try SecureBytes(controlCount: 32))
+                buffers.append(try SecureBytes(controlCount: 32))
+                buffers.append(try SecureBytes(controlCount: 65536))
+            }
+            guard buffers.count == 198 else { exit(1) }
+            buffers.forEach { $0.wipe() }
+            exit(0)
+        }
+    }
+}

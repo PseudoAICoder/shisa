@@ -222,6 +222,7 @@ final class ControlSession: ControlPeer, @unchecked Sendable {
     private weak var listener: XPCControlListener?
     private let serviceName: String
     private let queue = DispatchQueue(label: "shisa.control.session")
+    private var transport: ControlTransport?
     private var phase = Phase.awaitingHello
     private var identity: (role: CallerRole, rules: RoleRules)?
     private var onlyLock = false
@@ -288,17 +289,24 @@ final class ControlSession: ControlPeer, @unchecked Sendable {
             cancel()
             return false
         }
-        guard let data = try? ControlCoding.encode(response) else {
+        guard let transport, var data = try? ControlCoding.encode(response) else {
             cancel()
             return false
         }
+        defer { data.zeroAndClear() }
         let nativeCheck: RuntimeCheck?
         if (identity?.role == .app || identity?.role == .cli), case .status(let report) = response {
             nativeCheck = report.nativeCheck
         } else {
             nativeCheck = nil
         }
-        xpc_connection_send_message(connection, ControlWire.message(.response, data: data, nativeCheck: nativeCheck))
+        do {
+            try ControlWire.appendEvidence(nativeCheck, to: &data)
+            xpc_connection_send_message(connection, try transport.seal(data))
+        } catch {
+            cancel()
+            return false
+        }
         if case .stream = phase {
             unread += 1
             xpc_connection_send_barrier(connection) { [self] in
@@ -366,7 +374,7 @@ final class ControlSession: ControlPeer, @unchecked Sendable {
         guard let listener, listener.admission.role(ofFirst: message, onSideChannel: true) == .fileSystem,
               listener.give(.fileSystem, to: self) == .free
         else {
-            refuse(.error(code: .denied, message: "only the file system module may send this message"))
+            cancel()
             return
         }
         side = channel
@@ -376,12 +384,12 @@ final class ControlSession: ControlPeer, @unchecked Sendable {
     }
 
     private func hello(_ message: xpc_object_t) {
-        guard let hello = ControlWire.offer(in: message) else {
-            refuse(.error(code: .usage, message: "the connection must start with hello"))
+        guard let hello = ControlWire.offer(in: message), let peer = ControlWire.share(in: message) else {
+            cancel()
             return
         }
         guard let listener, let role = listener.admission.role(ofFirst: message, onSideChannel: false), role != .fileSystem else {
-            refuse(.error(code: .denied, message: "this program has no role"))
+            cancel()
             return
         }
         let rules = listener.rules(role)
@@ -394,7 +402,15 @@ final class ControlSession: ControlPeer, @unchecked Sendable {
         knownRole.withLock { $0 = role }
         identity = (role, rules)
         onlyLock = place == .onlyLock
-        xpc_connection_send_message(connection, ControlWire.helloReply(service: serviceName, versions: rules.versions))
+        let handshake = ControlHandshake()
+        guard let transport = try? handshake.establish(peer: peer, service: serviceName, version: hello.v,
+                                                       supported: rules.versions, initiator: false) else {
+            cancel()
+            return
+        }
+        self.transport = transport
+        let reply = ControlWire.helloReply(service: serviceName, versions: rules.versions, share: handshake.share)
+        xpc_connection_send_message(connection, reply)
         guard hello.reply(supported: rules.versions).accepts(hello) else {
             phase = .closed
             disarmIdleTimer()
@@ -411,12 +427,12 @@ final class ControlSession: ControlPeer, @unchecked Sendable {
             return
         }
         let limit = min(rules.limits.maxMessageBytes, ControlCoding.maxMessageBytes)
-        let decision: ControlAdmission
-        switch ControlWire.payload(of: event, expecting: .request, limit: limit) {
-        case .tooLarge: decision = .oversized
-        case .malformed: decision = .invalid
-        case .data(let data):
-            decision = ControlAdmission.evaluate(data, role: role, subscribed: stream != nil, rules: rules)
+        guard let transport, let decision = try? transport.open(event, limit: limit, decode: {
+            ControlAdmission.evaluate($0, role: role, subscribed: stream != nil, rules: rules)
+        }) else {
+            phase = .closed
+            cancel()
+            return
         }
         let request: ControlRequest
         switch decision {
@@ -473,6 +489,8 @@ final class ControlSession: ControlPeer, @unchecked Sendable {
         phase = .closed
         disarmIdleTimer()
         cancel()
+        transport?.close()
+        transport = nil
         side?.closed(connection)
         listener?.remove(self)
     }
