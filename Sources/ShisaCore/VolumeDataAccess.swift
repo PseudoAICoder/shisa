@@ -26,7 +26,14 @@ package struct PendingOpens<Ticket: Equatable & Sendable>: Sendable {
     }
 
     package mutating func revoke(_ generations: Set<UUID>) {
-        if !entries.isEmpty { revoked.formUnion(generations) }
+        guard !entries.isEmpty else { return }
+        for generation in generations {
+            if revoked.insert(generation).inserted && revoked.count > 256 {
+                entries.removeAll()
+                revoked.removeAll()
+                return
+            }
+        }
     }
 
     package enum Result {

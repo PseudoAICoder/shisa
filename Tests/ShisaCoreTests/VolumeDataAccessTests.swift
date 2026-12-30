@@ -34,6 +34,23 @@ import Testing
         #expect(read.complete { true } == true)
     }
 
+    @Test func boundedRevocationHistoryCancelsOnlyPendingOpens() throws {
+        let volume = VolumeDataAccess()
+        let item = VolumeDataAccess.Item(volume: volume)
+        #expect(volume.activate())
+        let current = UUID()
+        #expect(item.beginOpen()?.finish(grant: current) == true)
+        let read = try #require(item.beginRequest())
+        let pending = try #require(item.beginOpen())
+        for _ in 0..<256 { #expect(!item.revoke([UUID()])) }
+        let overlapping = try #require(item.beginOpen())
+        #expect(!item.revoke([UUID()]))
+        #expect(!pending.finish(grant: UUID()))
+        #expect(!overlapping.finish(grant: UUID()))
+        #expect(read.complete { true } == true)
+        #expect(item.beginOpen()?.finish(grant: current) == true)
+    }
+
     @Test func expiryOfAnOlderGrantDoesNotRevokeARenewedRead() throws {
         let volume = VolumeDataAccess()
         let item = VolumeDataAccess.Item(volume: volume)
