@@ -208,7 +208,6 @@ extension ControlHandler {
     private func markRemoved(_ link: VaultLink, file: VaultFile, cause: String, extra: [String: JSONValue], now: Date) throws {
         try store.database.markRemoved(fileID: file.id, linkID: link.id, now: now)
         try refreshCatalog()
-        grants.end(file.id, reason: .deleted).forEach(recordEnd)
         audit.record(.delete, file: link.path, extra.merging(["id": .string(file.id), "automatic": .bool(true),
                                                               "cause": .string(cause)]) { $1 })
         linkMemory.withLock { $0.forget([link.id]) }

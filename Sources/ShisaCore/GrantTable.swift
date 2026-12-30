@@ -151,7 +151,7 @@ public final class GrantTable: Sendable {
         endObserver.withLock { $0 = observer }
     }
 
-    private func reported(_ ended: [EndedGrant]) -> [EndedGrant] {
+    func reported(_ ended: [EndedGrant]) -> [EndedGrant] {
         if !ended.isEmpty, let observer = endObserver.withLock({ $0 }) {
             observer(ended)
         }
@@ -275,13 +275,21 @@ public final class GrantTable: Sendable {
 
     @discardableResult
     public func end(_ fileID: String, reason: GrantEndReason) -> [EndedGrant] {
-        endWhere(reason: reason, invalidate: { state in
+        reported(revoke(fileID, reason: reason))
+    }
+
+    func revoke(_ fileID: String, reason: GrantEndReason) -> [EndedGrant] {
+        let now = clock.now()
+        return state.withLock { state in
             if state.epoch.changes.count >= 256 {
                 state.epoch.catalog = UUID()
                 state.epoch.changes.removeAll()
             }
             state.epoch.changes[fileID] = UUID()
-        }) { id, _ in id == fileID }
+            Self.prune(&state, now: now)
+            guard let grant = state.grants.removeValue(forKey: fileID) else { return [] }
+            return [state.finish(fileID: fileID, grant: grant, reason: reason)]
+        }
     }
 
     @discardableResult

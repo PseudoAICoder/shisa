@@ -350,6 +350,7 @@ private final class EpochRig {
         let refusal = await #expect(throws: EpochRefusal.self) { try await rig.change().run() }
         #expect(refusal?.check.detail.hasPrefix("step make_new_key") == true)
         try rig.expectOldStateOpens()
+        #expect(refusal?.cause as? SecretItemError == .unexpected(status: -1))
         rig.newItems.failAdd.withLock { $0 = [] }
         try await rig.change().run()
         try rig.expectNewStateOpens()
@@ -430,7 +431,7 @@ private final class EpochRig {
         let rig = try EpochRig()
         var change = rig.change()
         change.corruptAfterCommit = { db in
-            _ = try db.write { connection in try connection.run("UPDATE files SET size = size + 1") }
+            _ = try db.write(.unchanged) { connection in try connection.run("UPDATE files SET size = size + 1") }
             throw InjectedFailure()
         }
         let refusal = await #expect(throws: EpochRefusal.self) { try await change.run() }

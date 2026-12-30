@@ -176,7 +176,7 @@ extension VaultDatabase {
     /// Refuses when the store is not at `from`, or when any row differs from `original` or is not in `files`, so a
     /// store that changed is never half rewritten.
     public func changeEpoch(from: Int, to: Int, device: DevicePublicKeys, files: [RewrappedFile], now: Date = Date()) throws {
-        try write { connection in
+        try write(.unchanged) { connection in
             let current = try connection.query("SELECT v FROM meta WHERE k = 'epoch'").first?.first
             guard case .blob(let value)? = current, Int(String(decoding: value, as: UTF8.self)) == from else {
                 throw StoreCopyError.storeChanged("the epoch is not \(from)")

@@ -363,6 +363,27 @@ extension VaultStoreTests {
 }
 
 extension VaultStoreTests {
+    @Test func failedReviveDoesNotActivateTheOldContent() throws {
+        let fixture = try VaultFixture()
+        let entry = try fixture.store().protect(fixture.target)
+        let deleted = try fixture.store().delete(fileID: entry.file.id)
+        try FileManager.default.removeItem(at: fixture.target)
+        let replacement = fakeContent(13)
+        try writeFile(replacement, at: fixture.target)
+        let connection = fixture.database.connection
+        try connection.execute("""
+            CREATE TRIGGER refuse_version BEFORE INSERT ON versions BEGIN
+                SELECT RAISE(ABORT, 'cannot insert a version');
+            END;
+            """)
+        let previous = try VaultDatabase.backupVersion(of: connection)
+        #expect(throws: VaultDatabaseError.self) { try fixture.store().revive(fileID: entry.file.id, from: fixture.target) }
+        #expect(try VaultDatabase.backupVersion(of: connection) == previous)
+        #expect(try fixture.store().entry(fileID: entry.file.id) == deleted)
+        #expect(try fixture.catalog().versions.isEmpty)
+        #expect(try Data(contentsOf: fixture.target) == replacement)
+    }
+
     @Test func reimportRevokesOldContentEvenIfLinkRepairFails() throws {
         let fixture = try VaultFixture()
         let entry = try fixture.store().protect(fixture.target)
@@ -372,12 +393,12 @@ extension VaultStoreTests {
         try FileManager.default.removeItem(at: fixture.target)
         let replacement = fakeContent(77)
         try writeFile(replacement, at: fixture.target)
-        #expect(throws: FileIOError.self) {
-            try fixture.store().reimport(fixture.target) { id in
-                grants.end(id, reason: .updated)
-                #expect(unlink(fixture.target.path) == 0)
-            }
+        fixture.database.bind(grants: grants, recordEnd: { _ in }, checkpointFailed: { Issue.record("\($0)") })
+        grants.observeEnds { [target = fixture.target] ended in
+            #expect(ended.map(\.reason) == [.updated])
+            #expect(unlink(target.path) == 0)
         }
+        #expect(throws: FileIOError.self) { try fixture.store().reimport(fixture.target) }
         #expect(previous.wiped)
         #expect(try fixture.vault.decryptBoth(fileID: entry.file.id).0 == replacement)
     }

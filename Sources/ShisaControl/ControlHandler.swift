@@ -90,6 +90,9 @@ package final class ControlHandler: ControlRequestHandling {
         self.initializer = initializer
         self.vaultClosed = vaultClosed
         self.vaultReplaced = vaultReplaced
+        store.database.bind(grants: grants, recordEnd: { [weak volume] ended in
+            Self.recordEnd(ended, audit: audit, volume: volume)
+        }, checkpointFailed: { log("vault checkpoint failed after commit: \($0)") })
     }
 
     var currentConfig: Config { config.withLock { $0 } }
@@ -304,7 +307,11 @@ package final class ControlHandler: ControlRequestHandling {
     }
 
     func recordEnd(_ ended: EndedGrant) {
-        audit.record(.grantEnd, file: volume.catalog.displayPath(fileID: ended.fileID),
+        Self.recordEnd(ended, audit: audit, volume: volume)
+    }
+
+    private static func recordEnd(_ ended: EndedGrant, audit: AuditLog, volume: VaultVolume?) {
+        audit.record(.grantEnd, file: volume?.catalog.displayPath(fileID: ended.fileID),
                      ["reason": .string(ended.reason.rawValue), "source": .string(ended.source.rawValue)])
     }
 }

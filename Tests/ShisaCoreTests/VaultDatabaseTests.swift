@@ -1,5 +1,7 @@
 import CryptoKit
 import Foundation
+import SQLite3
+import Synchronization
 import Testing
 @testable import ShisaCore
 
@@ -331,5 +333,149 @@ private func addFile(_ fixture: VaultFixture, at relative: String = ".aws/creden
             return
         }
         #expect(placement.path == "~/.aws/credentials")
+    }
+}
+
+@Suite struct VaultGrantCommitTests {
+    enum Change: CaseIterable, Sendable {
+        case update, reimport, revive, delete, remove, unprotect
+
+        var reason: GrantEndReason {
+            switch self {
+            case .update, .reimport, .revive: .updated
+            case .delete, .remove: .deleted
+            case .unprotect: .unprotected
+            }
+        }
+    }
+
+    @Test(arguments: Change.allCases, [SQLITE_BUSY, SQLITE_LOCKED])
+    func revokesAccessBeforeFailedCheckpoint(_ change: Change, checkpointError: Int32) throws {
+        let fixture = try GateFixture(settings: GateSettings(config: Config()), sizes: [52])
+        let store = fixture.vault.store
+        let database = store.database
+        let grants = fixture.grants
+        let file = fixture.entries[0]
+        let id = file.id
+        let target = store.paths.expand(file.path)
+        let replacement = fakeContent(29)
+        let old = try SecureBytes(count: file.size)
+        grants.add(fileID: id, plaintext: old, source: .open, expiry: .at(.distantFuture))
+        let handle = try fixture.volume.open(path: fixture.path(file), flags: O_RDONLY, callerUID: getuid()).get()
+        defer { fixture.volume.release(handle: handle) }
+        #expect(try fixture.readAll(handle: handle, size: file.size).get().count == file.size)
+        if change == .revive { try database.markDeleted(fileID: id) }
+        if change == .reimport || change == .revive {
+            try FileManager.default.removeItem(at: target)
+            try writeFile(replacement, at: target)
+        }
+
+        let audit = Mutex<[EndedGrant]>([])
+        let failures = Mutex<[Int32]>([])
+        let connection = database.connection
+        database.bind(grants: grants, recordEnd: { end in audit.withLock { $0.append(end) } }, checkpointFailed: { error in
+            guard case VaultDatabaseError.database(let failure) = error else {
+                Issue.record(error)
+                return
+            }
+            failures.withLock { $0.append(failure.code) }
+            if checkpointError == SQLITE_LOCKED {
+                do { try connection.execute("ROLLBACK") } catch { Issue.record(error) }
+            }
+        })
+        let pending = grants.approvalEpoch
+        let reader = try raw(store.paths)
+        if checkpointError == SQLITE_BUSY { try reader.execute("BEGIN; SELECT * FROM files") }
+        let committed = DispatchSemaphore(value: 0)
+        let resume = DispatchSemaphore(value: 0)
+        grants.observeEnds { ended in
+            #expect(ended.map(\.reason) == [change.reason])
+            committed.signal()
+            #expect(resume.wait(timeout: .now() + 5) == .success)
+        }
+        let finished = DispatchSemaphore(value: 0)
+        DispatchQueue.global().async {
+            defer { finished.signal() }
+            do {
+                switch change {
+                case .update: _ = try store.update(fileID: id, content: replacement)
+                case .reimport: _ = try store.reimport(target)
+                case .revive: _ = try store.revive(fileID: id, from: target)
+                case .delete: _ = try store.delete(fileID: id)
+                case .remove: try database.markRemoved(fileID: id, linkID: file.linkID)
+                case .unprotect: try database.markDeleted(fileID: id, removingLink: file.linkID)
+                }
+            } catch {
+                Issue.record(error)
+            }
+        }
+        do {
+            defer { resume.signal() }
+            try #require(committed.wait(timeout: .now() + 5) == .success)
+            let current = try #require(try database.file(id: id))
+            #expect(current.state == (change.reason == .updated ? .active : .deleted))
+            if change.reason == .updated { #expect(current.size == replacement.count) }
+            #expect(failures.withLock { $0.isEmpty })
+            #expect(old.wiped)
+            #expect(fixture.readAll(handle: handle, size: file.size) == .failure(.permissionDenied))
+            let stale = try SecureBytes(count: file.size)
+            let grant = NewGrant(fileID: id, plaintext: stale, source: .open, expiry: .at(.distantFuture))
+            #expect(grants.install([grant], epoch: pending) == nil)
+            #expect(stale.wiped)
+            if checkpointError == SQLITE_LOCKED { try connection.execute("BEGIN IMMEDIATE") }
+        }
+        try #require(finished.wait(timeout: .now() + 5) == .success)
+        #expect(audit.withLock { $0.map(\.reason) } == [change.reason])
+        #expect(failures.withLock { !$0.isEmpty && $0.allSatisfy { $0 == checkpointError } })
+        if checkpointError == SQLITE_BUSY { try reader.execute("ROLLBACK") }
+        try database.connection.truncateWAL()
+        if change.reason == .updated {
+            #expect(try database.catalog().versions(of: id).count == 1)
+            #expect(try fixture.vault.decryptBoth(fileID: id).0 == replacement)
+        }
+    }
+
+    @Test func aChangeWithoutAnActiveGrantCancelsOnlyAffectedApprovals() throws {
+        let fixture = try VaultFixture()
+        let entry = try addFile(fixture)
+        let grants = GrantTable()
+        fixture.database.bind(grants: grants, recordEnd: { _ in Issue.record("No active grant") },
+                              checkpointFailed: { Issue.record($0) })
+        let pending = grants.approvalEpoch
+        _ = try fixture.store().update(fileID: entry.file.id, content: fakeContent(24))
+        #expect(!grants.isCurrent(pending, fileIDs: [entry.file.id], endOnLock: false))
+        #expect(grants.isCurrent(pending, fileIDs: ["other"], endOnLock: false))
+    }
+
+    @Test func failedCommitKeepsTheOldContentButRequiresNewApproval() throws {
+        let fixture = try VaultFixture()
+        let entry = try addFile(fixture)
+        let database = fixture.database
+        let grants = GrantTable()
+        let ended = Mutex<[EndedGrant]>([])
+        database.bind(grants: grants, recordEnd: { end in ended.withLock { $0.append(end) } },
+                      checkpointFailed: { Issue.record($0) })
+        let old = try SecureBytes(count: 32)
+        grants.add(fileID: entry.file.id, plaintext: old, source: .open, expiry: .at(.distantFuture))
+        let pending = grants.approvalEpoch
+        #expect(throws: VaultDatabaseError.linkNotFound("missing")) {
+            try database.markDeleted(fileID: entry.file.id, removingLink: "missing")
+        }
+        #expect(!old.wiped)
+        #expect(grants.isCurrent(pending, fileIDs: [entry.file.id], endOnLock: true))
+        try database.connection.execute("""
+            CREATE TABLE deferred_link (owner TEXT REFERENCES files(id) DEFERRABLE INITIALLY DEFERRED);
+            CREATE TRIGGER fail_commit AFTER UPDATE ON files BEGIN
+                INSERT INTO deferred_link VALUES ('missing');
+            END;
+            """)
+        #expect(throws: VaultDatabaseError.self) {
+            try fixture.store().update(fileID: entry.file.id, content: fakeContent(71))
+        }
+        #expect(old.wiped)
+        #expect(!grants.isCurrent(pending, fileIDs: [entry.file.id], endOnLock: true))
+        #expect(ended.withLock { $0.map(\.reason) } == [.updated])
+        #expect(try database.catalog().versions.isEmpty)
+        #expect(try fixture.vault.decryptBoth(fileID: entry.file.id).0 == fixture.content)
     }
 }

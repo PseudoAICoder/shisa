@@ -72,10 +72,6 @@ extension ControlHandler {
         guard try FileIO.matches(url, content: content, limit: VaultStore.maxFileSize) else { throw ControlFailure(.failure, "\(tilde) changed after it was read") }
     }
 
-    private func contentChanged(_ fileID: String) {
-        grants.end(fileID, reason: .updated).forEach(recordEnd)
-    }
-
     func update(path: String, content: Data, peer: any ControlPeer) throws -> ControlResponse {
         let catalog = volume.catalog
         let tilde = paths.tildePath(paths.expand(path))
@@ -87,7 +83,7 @@ extension ControlHandler {
         try requireApproval([target(file, link: link)], reason: .update, seconds: 0, source: "update", peer: peer)
         mutation.lock()
         defer { mutation.unlock() }
-        let entry = try store.update(fileID: file.id, content: content, committed: contentChanged)
+        let entry = try store.update(fileID: file.id, content: content)
         try refreshCatalog()
         audit.record(.update, file: tilde, ["size": .number(Double(entry.file.size)), "version": .string(lastVersionID(of: entry.file.id))])
         return .entry(entry)
@@ -210,7 +206,7 @@ extension ControlHandler {
     }
 
     func reimportReplaced(_ url: URL, tilde: String, fields: [String: JSONValue]) throws -> FileEntry {
-        let entry = try store.reimport(url, committed: contentChanged)
+        let entry = try store.reimport(url)
         try refreshCatalog()
         recordReimport(entry, tilde: tilde, fields: fields)
         return entry

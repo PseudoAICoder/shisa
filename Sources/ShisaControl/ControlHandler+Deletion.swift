@@ -30,7 +30,6 @@ extension ControlHandler {
         defer { mutation.unlock() }
         let entry = try store.delete(fileID: file.id)
         try refreshCatalog()
-        grants.end(file.id, reason: .deleted).forEach(recordEnd)
         audit.record(.delete, file: entry.displayPath, ["id": .string(file.id)])
         return .entry(entry)
     }

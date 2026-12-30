@@ -54,6 +54,29 @@ public final class VaultDatabase: Sendable {
     private let onIntegrityFailure: @Sendable (IntegrityFailure) -> Void
     private let reported = Mutex(Set<IntegrityFailure>())
 
+    enum GrantEffect {
+        case unchanged
+        case revoke(String, GrantEndReason)
+    }
+
+    private struct Session: Sendable {
+        let grants: GrantTable
+        let recordEnd: @Sendable (EndedGrant) -> Void
+        let checkpointFailed: @Sendable (any Error) -> Void
+    }
+
+    private let session = Mutex<Session?>(nil)
+
+    package func bind(
+        grants: GrantTable, recordEnd: @escaping @Sendable (EndedGrant) -> Void,
+        checkpointFailed: @escaping @Sendable (any Error) -> Void
+    ) {
+        session.withLock { current in
+            precondition(current == nil || current?.grants === grants)
+            current = Session(grants: grants, recordEnd: recordEnd, checkpointFailed: checkpointFailed)
+        }
+    }
+
     private init(
         url: URL, connection: SQLiteConnection, key: SymmetricKey, recipients: RecipientPublicKeys, epoch: Int,
         onIntegrityFailure: @escaping @Sendable (IntegrityFailure) -> Void
@@ -157,13 +180,14 @@ public final class VaultDatabase: Sendable {
         try wrap {
             try connection.execute("PRAGMA journal_mode=WAL")
             try connection.execute("PRAGMA synchronous=FULL")
+            try connection.execute("PRAGMA wal_autocheckpoint=0")
             try connection.execute("PRAGMA foreign_keys=ON")
             try connection.execute("PRAGMA secure_delete=ON")
         }
     }
 
     static func checkpoint(_ connection: SQLiteConnection) throws {
-        _ = try connection.query("PRAGMA wal_checkpoint(TRUNCATE)")
+        try connection.truncateWAL()
     }
 
     static func wrap<T>(_ body: () throws -> T) throws -> T {
@@ -207,12 +231,29 @@ public final class VaultDatabase: Sendable {
         )
     }
 
-    func write<T>(_ body: (SQLiteConnection) throws -> T) throws -> T {
-        try Self.wrap {
-            let value = try connection.transaction { try body(connection) }
-            try Self.checkpoint(connection)
-            return value
+    func write<T>(_ effect: GrantEffect, _ body: (SQLiteConnection) throws -> T) throws -> T {
+        let session = session.withLock { $0 }
+        let value = try Self.wrap {
+            try connection.transaction {
+                let result = try body(connection)
+                if let session, case let .revoke(fileID, reason) = effect {
+                    let ended = session.grants.revoke(fileID, reason: reason)
+                    if !ended.isEmpty {
+                        connection.afterTransaction {
+                            session.grants.reported(ended).forEach(session.recordEnd)
+                        }
+                    }
+                }
+                return result
+            }
         }
+        do {
+            try Self.wrap { try Self.checkpoint(connection) }
+        } catch {
+            guard let session else { throw error }
+            session.checkpointFailed(error)
+        }
+        return value
     }
 
     func read<T>(_ body: (SQLiteConnection) throws -> T) throws -> T {
@@ -234,7 +275,9 @@ public final class VaultDatabase: Sendable {
 
     private func report(_ failure: IntegrityFailure) {
         let fresh = reported.withLock { $0.insert(failure).inserted }
-        if fresh { onIntegrityFailure(failure) }
+        if fresh {
+            connection.afterTransaction { [onIntegrityFailure] in onIntegrityFailure(failure) }
+        }
     }
 
     /// The verified `files` rows, each with the groups of its verified `file_groups` rows.
@@ -320,7 +363,7 @@ public final class VaultDatabase: Sendable {
 
     /// Inserts a watched folder's row and a `folder_groups` row for each of its groups, in one transaction.
     public func insert(folder: VaultFolder) throws {
-        try write { connection in
+        try write(.unchanged) { connection in
             try Self.insert(FolderRow(record: folder), into: connection, key: key)
             for group in folder.groups {
                 try Self.insert(FolderGroupRow(owner: folder.id, group: group), into: connection, key: key)
@@ -331,7 +374,7 @@ public final class VaultDatabase: Sendable {
     /// Removes a watched folder's row and its `folder_groups` rows. Returns false when no row has that id.
     @discardableResult
     public func removeFolder(id: String) throws -> Bool {
-        try write { connection in
+        try write(.unchanged) { connection in
             try connection.run("DELETE FROM folder_groups WHERE folder_id = ?", [.text(id)])
             return try connection.run("DELETE FROM folders WHERE id = ?", [.text(id)]) > 0
         }
@@ -363,7 +406,7 @@ public final class VaultDatabase: Sendable {
     /// vault. A link of an active file is refused.
     public func insert(file: VaultFile, document: StoreDocument, link: VaultLink, replacing replaced: [VaultLink] = []) throws {
         let ciphertext = try document.encoded()
-        try write { connection in
+        try write(.unchanged) { connection in
             for old in replaced {
                 guard let row = try linkRows(connection, id: old.id).first else { throw VaultDatabaseError.linkNotFound(old.id) }
                 guard try requireFile(connection, id: row.record.fileID).record.state == .deleted else {
@@ -385,11 +428,26 @@ public final class VaultDatabase: Sendable {
     public func replaceContent(
         fileID: String, document: StoreDocument, size: Int, cause: VersionCause, now: Date = Date()
     ) throws -> ContentChange {
+        try replaceContent(fileID: fileID, document: document, size: size, cause: cause, now: now, reviving: nil)
+    }
+
+    func replaceContent(
+        fileID: String, document: StoreDocument, size: Int, cause: VersionCause, now: Date, reviving link: VaultLink?
+    ) throws -> ContentChange {
         let ciphertext = try document.encoded()
-        return try write { connection in
+        return try write(.revoke(fileID, .updated)) { connection in
             let current = try requireFile(connection, id: fileID)
             var file = current.record
-            guard file.state == .active else { throw VaultDatabaseError.fileDeleted(fileID) }
+            if let link {
+                guard file.state == .deleted else { throw VaultDatabaseError.fileActive(fileID) }
+                guard link.fileID == fileID, try linkRows(connection, id: link.id).first?.record == link else {
+                    throw VaultDatabaseError.linkNotFound(link.id)
+                }
+                file.state = .active
+                file.deletedAt = nil
+            } else if file.state == .deleted {
+                throw VaultDatabaseError.fileDeleted(fileID)
+            }
             let version = VaultVersion(id: try freshVersionID(connection), fileID: fileID, size: file.size, stored: file.updated,
                                        replaced: now, cause: cause)
             try Self.insert(VersionRow(record: version, ciphertext: current.ciphertext), into: connection, key: key)
@@ -413,7 +471,7 @@ public final class VaultDatabase: Sendable {
     /// Removes the versions of `fileIDs`, or of every file when `fileIDs` is nil. Returns the removed versions.
     @discardableResult
     public func purgeVersions(fileIDs: [String]?) throws -> [VaultVersion] {
-        try write { connection in
+        try write(.unchanged) { connection in
             let removed = try versionRows(connection).map(\.record).filter { fileIDs?.contains($0.fileID) ?? true }
             for version in removed { try connection.run("DELETE FROM versions WHERE id = ?", [.text(version.id)]) }
             return removed
@@ -422,7 +480,7 @@ public final class VaultDatabase: Sendable {
 
     @discardableResult
     public func updateLink(id: String, path: String, device: Int64?, inode: Int64?, seen: Date?) throws -> VaultLink {
-        try write { connection in
+        try write(.unchanged) { connection in
             guard var link = try linkRows(connection, id: id).first?.record else { throw VaultDatabaseError.linkNotFound(id) }
             link.path = path
             link.device = device
@@ -437,7 +495,7 @@ public final class VaultDatabase: Sendable {
     /// transaction (used by unprotect).
     @discardableResult
     public func markDeleted(fileID: String, removingLink linkID: String? = nil, now: Date = Date()) throws -> VaultFile {
-        try write { connection in
+        try write(.revoke(fileID, linkID == nil ? .deleted : .unprotected)) { connection in
             var file = try requireFile(connection, id: fileID).record
             if let linkID {
                 guard let link = try linkRows(connection, id: linkID).first, link.record.fileID == fileID else {
@@ -460,7 +518,7 @@ public final class VaultDatabase: Sendable {
     /// outside a Trash, so `undelete` can put the link back there; its device and inode are cleared.
     @discardableResult
     public func markRemoved(fileID: String, linkID: String, now: Date = Date()) throws -> VaultFile {
-        try write { connection in
+        try write(.revoke(fileID, .deleted)) { connection in
             let row = try requireFile(connection, id: fileID)
             guard var link = try linkRows(connection, id: linkID).first?.record, link.fileID == fileID else {
                 throw VaultDatabaseError.linkNotFound(linkID)
@@ -480,7 +538,7 @@ public final class VaultDatabase: Sendable {
 
     @discardableResult
     public func markActive(fileID: String, now: Date = Date()) throws -> VaultFile {
-        try write { connection in
+        try write(.unchanged) { connection in
             let row = try requireFile(connection, id: fileID)
             var file = row.record
             guard file.state == .deleted else { return file }
@@ -494,7 +552,7 @@ public final class VaultDatabase: Sendable {
 
     /// Removes a deleted file, its links, its versions, its group memberships and its ciphertext. Refuses an active file.
     public func purge(fileID: String) throws {
-        try write { connection in
+        try write(.revoke(fileID, .deleted)) { connection in
             let file = try requireFile(connection, id: fileID).record
             guard file.state == .deleted else { throw VaultDatabaseError.fileActive(fileID) }
             try connection.run("DELETE FROM links WHERE file_id = ?", [.text(fileID)])
@@ -508,7 +566,7 @@ public final class VaultDatabase: Sendable {
     /// `restoring` puts back the links of deleted files that the `protect` replaced.
     @discardableResult
     func discardUnplaced(fileID: String, restoring replaced: [VaultLink] = []) throws -> Bool {
-        try write { connection in
+        try write(.unchanged) { connection in
             let links = try connection.query("SELECT dev, ino FROM links WHERE file_id = ?", [.text(fileID)])
             guard links.allSatisfy({ $0[0] == .null || $0[1] == .null }) else { return false }
             try connection.run("DELETE FROM links WHERE file_id = ?", [.text(fileID)])
@@ -525,7 +583,7 @@ public final class VaultDatabase: Sendable {
     /// not in it before. Refuses an id whose `files` row is absent or fails its MAC check; then nothing changes.
     @discardableResult
     public func addFiles(_ fileIDs: [String], toGroup group: String) throws -> [String] {
-        try write { connection in
+        try write(.unchanged) { connection in
             var added: [String] = []
             for fileID in Set(fileIDs).sorted() {
                 guard try !requireFile(connection, id: fileID).record.groups.contains(group) else { continue }
@@ -540,7 +598,7 @@ public final class VaultDatabase: Sendable {
     /// Takes each file out of `group`. Returns the ids of the files that were in it.
     @discardableResult
     public func removeFiles(_ fileIDs: [String], fromGroup group: String) throws -> [String] {
-        try write { connection in
+        try write(.unchanged) { connection in
             try Set(fileIDs).sorted().filter { fileID in
                 let rows = try connection.query("SELECT grp FROM file_groups WHERE file_id = ?", [.text(fileID)])
                 let names = Self.groupSpellings(in: rows, matching: group)
@@ -556,7 +614,7 @@ public final class VaultDatabase: Sendable {
     /// mark is already as asked, nothing changes and the current row is returned.
     @discardableResult
     public func setUnlockTogether(_ unlockTogether: Bool, group: String, now: Date = Date()) throws -> VaultGroup {
-        try write { connection in
+        try write(.unchanged) { connection in
             let current = try groupRows(connection).first { $0.record.name == group }?.record
             if let current, current.unlockTogether == unlockTogether {
                 return current
@@ -572,7 +630,7 @@ public final class VaultDatabase: Sendable {
     }
 
     public func deleteGroup(_ group: String) throws {
-        try write { connection in
+        try write(.unchanged) { connection in
             let rows = try connection.query("""
                 SELECT grp FROM file_groups
                 UNION SELECT grp FROM folder_groups
