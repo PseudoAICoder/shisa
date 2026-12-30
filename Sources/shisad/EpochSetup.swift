@@ -14,21 +14,17 @@ enum EpochSetup {
         let startup = EpochStartup(
             epochs: epochs, database: context.paths.databaseFile,
             secrets: { VaultSecretsSetup.make(environment: environment, epoch: $0) },
-            keys: try VaultSecretsSetup.epochKeys(environment: environment),
+            keys: try VaultStartup.checkedSecrets { try VaultSecretsSetup.epochKeys(environment: environment) },
             audit: context.audit, notify: { events.report(.epochChange($0, from: epochs.previous, to: epochs.current)) }
         )
         if epochs.previous != nil {
             context.handler.replace(UnavailableHandler(.starting, checks: context.handler.checks))
         }
-        do {
-            try VaultStartup.checkedSecrets {
-                let result: Result<Void, any Error> = MainRunLoop.run {
-                    Result { try waitFor { try await startup.prepare() } }
-                }
-                try result.get()
+        try VaultStartup.checkedSecrets {
+            let result: Result<Void, any Error> = MainRunLoop.run {
+                Result { try waitFor { try await startup.prepare() } }
             }
-        } catch let refusal as EpochRefusal {
-            throw RuntimeCheckFailure(check: refusal.check)
+            try result.get()
         }
     }
 

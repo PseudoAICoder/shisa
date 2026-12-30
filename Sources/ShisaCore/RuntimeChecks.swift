@@ -273,6 +273,16 @@ public enum RuntimeChecks {
                                 + "then each later epoch change in order, then this build")
     }
 
+    package static let keychainAccessDenied = RuntimeCheck(
+        id: .integrity, outcome: .doNotMount, detail: "Shisa does not have permission to access the vault Keychain group.",
+        fix: "Install the signed Shisa package again. Keep the vault and Keychain items."
+    )
+
+    package static let enclaveUnavailable = RuntimeCheck(
+        id: .integrity, outcome: .doNotMount, detail: "The Secure Enclave is unavailable.",
+        fix: "Unlock and restart the Mac that holds the vault keys. Keep the vault and Keychain items."
+    )
+
     package static let keychainUnavailable = RuntimeCheck(
         id: .integrity, outcome: .doNotMount, detail: "Shisa could not complete a Keychain operation.",
         fix: "Unlock the Mac and restart Shisa. Keep the existing vault and Keychain items."

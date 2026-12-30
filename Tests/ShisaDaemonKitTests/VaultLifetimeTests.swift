@@ -16,6 +16,27 @@ import Testing
         #expect(failure.check.fix?.contains("restart Shisa") == true)
     }
 
+    @Test func unavailableKeysKeepTheirAdviceAcrossEpochChanges() throws {
+        let cases: [(any Error, RuntimeCheck)] = [
+            (DeviceKeyError.accessControl("test"), RuntimeChecks.enclaveUnavailable),
+            (DeviceKeyError.creationFailed("test"), RuntimeChecks.enclaveUnavailable),
+            (DeviceKeyError.secureEnclaveUnavailable, RuntimeChecks.enclaveUnavailable),
+            (SecretItemError.missingEntitlement, RuntimeChecks.keychainAccessDenied),
+            (SecretItemError.unexpected(status: -1), RuntimeChecks.keychainUnavailable),
+        ]
+        for (error, expected) in cases {
+            let epoch = EpochRefusal(RuntimeCheck(id: .epochChange, outcome: .doNotMount, detail: "test"), cause: error)
+            for failure in [error, epoch] {
+                let result = try #require(throws: RuntimeCheckFailure.self) {
+                    try VaultStartup.checkedSecrets { throw failure }
+                }
+                #expect(result.check == expected)
+                #expect(VaultStartup.nativeEvidence(for: result.check) == expected)
+                #expect(result.check.fix?.contains("recover") == false)
+            }
+        }
+    }
+
     @Test func failedKeychainOperationDoesNotImplyCorruption() throws {
         let retry = try #require(throws: RuntimeCheckFailure.self) {
             try VaultStartup.checkedSecrets { throw SecretItemError.unexpected(status: -25291) }

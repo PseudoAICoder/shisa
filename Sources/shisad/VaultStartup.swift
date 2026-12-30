@@ -26,8 +26,20 @@ enum VaultStartup {
     }
 
     static func nativeEvidence(for check: RuntimeCheck) -> RuntimeCheck? {
-        let retryable = check == RuntimeChecks.integrityKeyUnavailable || check == RuntimeChecks.keychainUnavailable
-        return check.id == .vaultEpoch || retryable ? check : nil
+        let accessFailures = [RuntimeChecks.integrityKeyUnavailable, RuntimeChecks.keychainUnavailable,
+                              RuntimeChecks.keychainAccessDenied, RuntimeChecks.enclaveUnavailable]
+        return check.id == .vaultEpoch || accessFailures.contains(check) ? check : nil
+    }
+
+    static func accessFailure(_ error: any Error) -> RuntimeCheck? {
+        switch error {
+        case SecretItemError.missingEntitlement: RuntimeChecks.keychainAccessDenied
+        case SecretItemError.unexpected: RuntimeChecks.keychainUnavailable
+        case DeviceKeyError.integrityKeyUnavailable: RuntimeChecks.integrityKeyUnavailable
+        case DeviceKeyError.secureEnclaveUnavailable, DeviceKeyError.accessControl, DeviceKeyError.creationFailed:
+            RuntimeChecks.enclaveUnavailable
+        default: nil
+        }
     }
 
     /// Runs `body`, which reads the keychain items or checks the store's MACs; a failure other than a locked
@@ -37,14 +49,12 @@ enum VaultStartup {
             return try body()
         } catch SecretItemError.lockedRetryAfterUnlock {
             throw SecretItemError.lockedRetryAfterUnlock
-        } catch SecretItemError.unexpected {
-            throw RuntimeCheckFailure(check: RuntimeChecks.keychainUnavailable)
+        } catch let refusal as EpochRefusal {
+            throw RuntimeCheckFailure(check: refusal.cause.flatMap(accessFailure) ?? refusal.check)
         } catch let error as SecretItemError {
-            throw RuntimeCheckFailure(check: RuntimeChecks.secrets(failure: describeVaultError(error)))
-        } catch DeviceKeyError.integrityKeyUnavailable {
-            throw RuntimeCheckFailure(check: RuntimeChecks.integrityKeyUnavailable)
-        } catch let error as DeviceKeyError where error == .publicKeyMismatch || error.isUnreadableBlob {
-            throw RuntimeCheckFailure(check: RuntimeChecks.secrets(failure: describeVaultError(error)))
+            throw RuntimeCheckFailure(check: accessFailure(error) ?? RuntimeChecks.secrets(failure: describeVaultError(error)))
+        } catch let error as DeviceKeyError {
+            throw RuntimeCheckFailure(check: accessFailure(error) ?? RuntimeChecks.secrets(failure: describeVaultError(error)))
         } catch let error as VaultDatabaseError where error.isIntegrityFailure {
             throw RuntimeCheckFailure(check: RuntimeChecks.secrets(failure: describeVaultError(error)))
         }

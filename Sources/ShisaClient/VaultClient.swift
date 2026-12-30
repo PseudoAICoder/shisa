@@ -84,7 +84,7 @@ extension VaultClient {
     public func status(includingClosed: Bool = false) throws -> ActionResult<StatusSnapshot> {
         try withConnection { client in
             let report = try client.report()
-            if let refusal = report.vault.refusal {
+            if let refusal = report.clientRefusal {
                 guard includingClosed else {
                     throw ClientError(code: refusal.code, message: refusal.message, check: report.vault.check?.reference)
                 }

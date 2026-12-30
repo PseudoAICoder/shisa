@@ -45,8 +45,11 @@ public protocol EpochKeyProvider: Sendable {
 public struct EpochRefusal: Error, CustomStringConvertible {
     public let check: RuntimeCheck
 
-    public init(_ check: RuntimeCheck) {
+    package let cause: (any Error)?
+
+    public init(_ check: RuntimeCheck, cause: (any Error)? = nil) {
         self.check = check
+        self.cause = cause
     }
 
     public var description: String { check.summary }
@@ -131,7 +134,7 @@ public struct EpochChange: Sendable {
         audit.record(.epochChange, all)
     }
 
-    private func refuse(_ step: Step, _ detail: String, fix: String? = nil) -> EpochRefusal {
+    private func refuse(_ step: Step, _ detail: String, fix: String? = nil, cause: (any Error)? = nil) -> EpochRefusal {
         record(step, "failed", ["detail": .string(detail)])
         let label = InstallLayout().agentLabel
         let defaultFix = "Nothing was lost: the vault stays at epoch \(from), and its keys and store are as they were. "
@@ -139,7 +142,7 @@ public struct EpochChange: Sendable {
             + "If it fails again, keep \(VaultDatabase.fileName) and its copies, and recover the files with "
             + "`shisa recover --key <recovery key>`"
         return EpochRefusal(RuntimeCheck(id: .epochChange, outcome: .doNotMount,
-                                         detail: "step \(step.rawValue): \(detail)", fix: fix ?? defaultFix))
+                                         detail: "step \(step.rawValue): \(detail)", fix: fix ?? defaultFix), cause: cause)
     }
 
     private func attempt<T>(_ step: Step, _ body: () throws -> T) throws -> T {
@@ -153,7 +156,7 @@ public struct EpochChange: Sendable {
             record(step, "waiting", ["detail": .string("the keychain is locked")])
             throw SecretItemError.lockedRetryAfterUnlock
         } catch {
-            throw refuse(step, describeVaultError(error))
+            throw refuse(step, describeVaultError(error), cause: error)
         }
     }
 
