@@ -38,7 +38,6 @@ struct FormatMigration {
                     default: try moveGroups()
                     }
                 }
-                try VaultDatabase.checkpoint(connection)
             }
         }
     }

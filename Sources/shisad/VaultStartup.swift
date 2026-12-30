@@ -25,12 +25,6 @@ enum VaultStartup {
         return (database, approval)
     }
 
-    static func nativeEvidence(for check: RuntimeCheck) -> RuntimeCheck? {
-        let accessFailures = [RuntimeChecks.integrityKeyUnavailable, RuntimeChecks.keychainUnavailable,
-                              RuntimeChecks.keychainAccessDenied, RuntimeChecks.enclaveUnavailable]
-        return check.id == .vaultEpoch || accessFailures.contains(check) ? check : nil
-    }
-
     static func accessFailure(_ error: any Error) -> RuntimeCheck? {
         switch error {
         case SecretItemError.missingEntitlement: RuntimeChecks.keychainAccessDenied

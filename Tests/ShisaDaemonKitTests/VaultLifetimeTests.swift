@@ -31,7 +31,6 @@ import Testing
                     try VaultStartup.checkedSecrets { throw failure }
                 }
                 #expect(result.check == expected)
-                #expect(VaultStartup.nativeEvidence(for: result.check) == expected)
                 #expect(result.check.fix?.contains("recover") == false)
             }
         }

@@ -112,8 +112,7 @@ public enum Daemon {
     /// Keeps the vault closed after a failed check (install spec 11): no volume, so each link resolves to
     /// nothing, and each request gets the reason and the fix. Waits until launchd stops the daemon.
     static func failClosed(_ check: RuntimeCheck, _ context: DaemonContext) -> Never {
-        let nativeCheck = VaultStartup.nativeEvidence(for: check)
-        context.handler.replace(UnavailableHandler(.closed(check), checks: context.handler.checks, nativeCheck: nativeCheck))
+        context.handler.replace(UnavailableHandler(closedBy: check, checks: context.handler.checks))
         context.events.report(.vaultClosed(.checkFailed, check: check))
         let paths = context.paths
         if let parent = MountTable.resolvedPath(paths.mountPoint.deletingLastPathComponent()) {

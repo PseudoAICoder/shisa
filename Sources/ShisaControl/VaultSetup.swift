@@ -332,10 +332,16 @@ package struct UnavailableHandler: ControlRequestHandling {
     private let checks: [CheckResult]
     private let nativeCheck: RuntimeCheck?
 
-    package init(_ vault: VaultStatus, checks: [CheckResult] = [], nativeCheck: RuntimeCheck? = nil) {
+    package init(_ vault: VaultStatus, checks: [CheckResult] = []) {
         self.checks = checks
         self.vault = vault
-        self.nativeCheck = nativeCheck
+        nativeCheck = nil
+    }
+
+    package init(closedBy check: RuntimeCheck, checks: [CheckResult] = []) {
+        self.checks = checks
+        vault = .closed(check)
+        nativeCheck = check
     }
 
     private var report: StatusReport {

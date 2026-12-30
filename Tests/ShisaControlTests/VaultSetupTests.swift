@@ -333,7 +333,7 @@ private func mode(_ url: URL) throws -> Int {
 
     @Test func unavailableIncludesRepairAdviceForOrdinaryCommandsAndStatus() {
         let check = RuntimeCheck(id: .installLocation, outcome: .doNotMount, detail: "Bad location.", fix: "Reinstall Shisa.")
-        let handler = UnavailableHandler(.closed(check), nativeCheck: check)
+        let handler = UnavailableHandler(closedBy: check)
         let peer = FakePeer()
         handler.handle(.status, peer: peer)
         handler.handle(.initialize(replaceKeys: false), peer: peer)
