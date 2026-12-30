@@ -82,12 +82,6 @@ package struct PlaintextPublisher {
         try withFolder { _ in }
     }
 
-    private func move(from source: Int32, _ old: String, to destination: Int32, _ new: String) throws {
-        guard renameatx_np(source, old, destination, new, UInt32(RENAME_EXCL)) == 0 else {
-            throw FileIOError.posix(operation: "renameatx_np", path: path, errno: errno)
-        }
-    }
-
     package enum Outcome {
         case complete
         case cleanupFailed(String)
@@ -141,8 +135,8 @@ package struct PlaintextPublisher {
                 _ = stage.remove()
                 throw error
             }
-            if link != nil, (try? verifyEntry(in: stage.work, named: "previous")) != nil {
-                unlinkat(stage.work, "previous", 0)
+            if link != nil, (try? verifyEntry(in: stage.work, named: "plain")) != nil {
+                unlinkat(stage.work, "plain", 0)
             }
             let cleaned = stage.remove()
             guard fsync(folder) == 0 else { return .syncFailed }
@@ -151,21 +145,22 @@ package struct PlaintextPublisher {
     }
 
     private func install(_ plain: Identity, from stage: Stage, checkAccess: () throws -> Void) throws {
+        try checkAccess()
         try verifyParent()
+        try stage.validate()
+        guard plain.matches(stage.work, "plain") else { throw VaultStoreError.fileChanged(path) }
         try verifyEntry(in: stage.folder, named: name)
-        if link != nil { try move(from: stage.folder, name, to: stage.work, "previous") }
+        let flags = UInt32(link == nil ? RENAME_EXCL : RENAME_SWAP)
+        guard renameatx_np(stage.work, "plain", stage.folder, name, flags) == 0 else {
+            throw FileIOError.posix(operation: "renameatx_np", path: path, errno: errno)
+        }
+        guard link != nil else { return }
         do {
-            try checkAccess()
-            if link != nil { try verifyEntry(in: stage.work, named: "previous") }
-            try verifyParent()
-            try stage.validate()
-            guard plain.matches(stage.work, "plain") else { throw VaultStoreError.fileChanged(path) }
-            try move(from: stage.work, "plain", to: stage.folder, name)
+            try verifyEntry(in: stage.work, named: "plain")
         } catch {
-            if link != nil {
-                do { try move(from: stage.work, "previous", to: stage.folder, name) }
-                catch { throw SavedItem(path: stage.path + "/previous") }
-            }
+            guard plain.matches(stage.folder, name),
+                  renameatx_np(stage.work, "plain", stage.folder, name, UInt32(RENAME_SWAP)) == 0,
+                  plain.matches(stage.work, "plain") else { throw SavedItem(path: stage.path + "/plain") }
             throw error
         }
     }
@@ -179,7 +174,6 @@ package struct PlaintextPublisher {
             try plaintext.withUnsafeBytes { try FileIO.writeAll(fd: fd, bytes: $0, path: path) }
             plaintext.wipe()
             guard fsync(fd) == 0 else { throw FileIOError.posix(operation: "fsync", path: path, errno: errno) }
-            try checkAccess()
             try install(plain, from: stage, checkAccess: checkAccess)
         } catch {
             ftruncate(fd, 0)

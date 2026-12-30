@@ -93,40 +93,24 @@ import Testing
         if location == ".Trash" { #expect(isSymlink(moved)) }
     }
 
-    @Test(arguments: [false, true])
-    func disconnectOrCollisionAfterDisplacingLinkPreservesBothItems(_ collision: Bool) async throws {
+    @Test func disconnectAtLastAccessCheckKeepsTheOriginalLinkInPlace() async throws {
         let rig = try ControlRig()
         let entry = try await rig.setUpProtected("key", sampleContent(17))
         let url = rig.linkPath(entry)
         let parent = url.deletingLastPathComponent()
-        let replacement = sampleContent(18)
         let peer = FakePeer {
-            guard !isSymlink(url) else { return false }
-            if collision { try? replacement.write(to: url, options: .withoutOverwriting) }
-            return !collision
+            #expect(isSymlink(url))
+            guard let stage = try? FileManager.default.contentsOfDirectory(atPath: parent.path)
+                .first(where: { $0.hasPrefix(".key.shisa-unprotect-") }) else { return false }
+            return FileManager.default.fileExists(atPath: parent.appending(path: stage + "/plain").path)
         }
         let handler = rig.handler
         Thread { handler.handle(.unprotect(selection: FileSelection(all: true)), peer: peer) }.start()
         #expect(await peer.waitForResponses(1))
-        guard case .error(let code, let message, _)? = peer.sent.last else {
-            Issue.record("Expected an interrupted publication")
-            return
-        }
+        #expect(isErrorCode(peer.sent.last ?? .ok, .denied))
         #expect(rig.storedFile(entry)?.state == .active)
-        let names = try FileManager.default.contentsOfDirectory(atPath: parent.path)
-        if collision {
-            #expect(code == .failure)
-            #expect(try Data(contentsOf: url) == replacement)
-            let stage = try #require(names.first { $0.hasPrefix(".key.shisa-unprotect-") })
-            #expect(message.contains(stage + "/previous"))
-            let saved = parent.appending(path: stage)
-            #expect(try FileManager.default.contentsOfDirectory(atPath: saved.path) == ["previous"])
-            #expect(isSymlink(saved.appending(path: "previous")))
-        } else {
-            #expect(code == .denied)
-            #expect(isSymlink(url))
-            #expect(names == ["key"])
-        }
+        #expect(isSymlink(url))
+        #expect(try FileManager.default.contentsOfDirectory(atPath: parent.path) == ["key"])
     }
 
     @Test(arguments: [false, true])
