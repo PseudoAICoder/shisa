@@ -75,7 +75,7 @@ public enum ModuleReply: Codable, Equatable, Sendable {
 
 /// Messages that the daemon sends to the module without a request.
 public enum ModuleEvent: Codable, Equatable, Sendable {
-    case grantsEnded(fileIDs: [String])
+    case grantsEnded(fileIDs: [String], generations: [UUID])
 }
 
 public enum ModuleWireError: Error, Equatable, Sendable {

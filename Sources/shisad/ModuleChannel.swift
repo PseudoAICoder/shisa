@@ -172,9 +172,19 @@ final class ModuleChannel: ControlSideChannel {
             send(.failure(errno: EACCES), reply: reply, peer: peer)
             return
         }
+        let ticket: UUID?
+        if case .open(let path, _, _, _) = request {
+            guard let reserved = peer.session.beginOpen(path) else {
+                send(.failure(errno: ECANCELED), reply: reply, peer: peer)
+                return
+            }
+            ticket = reserved
+        } else {
+            ticket = nil
+        }
         let box = XPCBox(reply)
         work.async { [self] in
-            let answer = module.handleAuthenticated(request, session: peer.session, expectedGeneration: expected, opened: {
+            let answer = module.handleAuthenticated(request, session: peer.session, expectedGeneration: expected, openTicket: ticket, opened: {
                 ModuleTransport.setGeneration($0, on: box.object)
             }) { bytes, generation in
                 guard generation == expected else { throw ModuleWireError.malformed }
@@ -191,14 +201,13 @@ final class ModuleChannel: ControlSideChannel {
         module.end(peer.session)
     }
 
-    func broadcast(_ event: ModuleEvent, revoked: [UUID]) {
-        guard let data = try? ModuleWire.encode(event), let ids = try? ModuleWire.encode(revoked) else {
+    func broadcast(_ event: ModuleEvent) {
+        guard let data = try? ModuleWire.encode(event) else {
             for peer in peers.withLock({ Array($0.values) }) { xpc_connection_cancel(peer.connection) }
             return
         }
         for peer in peers.withLock({ Array($0.values) }) where peer.knownRole?.acceptedModule == true {
             let message = xpc_dictionary_create(nil, nil, 0)
-            ModuleTransport.set(ids, ModuleTransport.revoked, on: message)
             data.withUnsafeBytes { xpc_dictionary_set_data(message, ModuleWire.messageKey, $0.baseAddress!, $0.count) }
             xpc_connection_send_message(peer.connection, message)
         }

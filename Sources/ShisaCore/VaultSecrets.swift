@@ -30,6 +30,7 @@ public protocol SecretItemStore: Sendable {
     func contains(service: String, account: String) throws -> Bool
     func readIntegrityKey(service: String) throws -> SymmetricKey?
     func addIntegrityKey(_ key: SymmetricKey, service: String) throws
+    func upgradeIntegrityKey(matching key: SymmetricKey, service: String) throws
 }
 
 /// The service names of the vault's items (install spec 7.1, 7.3).
@@ -112,6 +113,11 @@ public struct VaultSecrets: Sendable {
         try store.addIntegrityKey(key, service: names.integrityKeyService)
     }
 
+    /// Replaces a legacy item only after the caller has validated the key against the active vault.
+    public func upgradeIntegrityKey(matching key: SymmetricKey) throws {
+        try store.upgradeIntegrityKey(matching: key, service: names.integrityKeyService)
+    }
+
     func deleteIntegrityKey() throws {
         try store.delete(service: names.integrityKeyService, account: SecretItemNames.integrityAccount)
     }
@@ -190,6 +196,8 @@ extension TestSecretItemStore {
         }
         return SymmetricKey(data: data)
     }
+
+    public func upgradeIntegrityKey(matching key: SymmetricKey, service: String) throws {}
 
     public func addIntegrityKey(_ key: SymmetricKey, service: String) throws {
         try key.withUnsafeBytes { try add(service: service, account: SecretItemNames.integrityAccount, data: Data($0)) }

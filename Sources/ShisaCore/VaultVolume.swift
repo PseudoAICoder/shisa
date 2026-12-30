@@ -108,6 +108,7 @@ public final class VaultVolume: Sendable {
     }
 
     func openWithGeneration(path: String, flags: Int32, callerUID: uid_t) -> Result<(handle: UInt64, generation: UUID), Errno> {
+        let epoch = grants.approvalEpoch
         let target: Target
         let readOnly = flags & O_ACCMODE == O_RDONLY && flags & (O_TRUNC | O_CREAT | O_APPEND) == 0
         switch resolve(path) {
@@ -121,7 +122,7 @@ public final class VaultVolume: Sendable {
         case .file(let link, let file):
             guard readOnly else { return .failure(.readOnlyFileSystem) }
             let reference = FileRef(id: file.id, path: locator.currentPath(link, name: file.name), groups: file.groups)
-            let decision = gate.authorize(reference, callerUID: callerUID) { [self] in companions(of: file.id) }
+            let decision = gate.authorize(reference, callerUID: callerUID, epoch: epoch) { [self] in companions(of: file.id) }
             guard case .granted(let generation) = decision, grants.liveEntry(file.id)?.generation == generation else {
                 return .failure(.permissionDenied)
             }

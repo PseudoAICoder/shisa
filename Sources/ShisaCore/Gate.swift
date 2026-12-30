@@ -78,6 +78,7 @@ public final class Gate: Sendable {
 
     struct Pending: Sendable {
         let id = UUID()
+        let epoch: GrantTable.ApprovalEpoch
         let file: FileRef
         let companions: @Sendable () -> Companions
         var waiters: [Waiter] = []
@@ -139,13 +140,14 @@ public final class Gate: Sendable {
     /// times out, or `queueWait` seconds pass before the prompt starts. `companions` is read when the
     /// prompt starts: the files that the same approval unlocks with `file`.
     public func open(_ file: FileRef, callerUID: uid_t, companions: @escaping @Sendable () -> Companions = { .none }) -> GateDecision {
-        switch authorize(file, callerUID: callerUID, companions: companions) {
+        switch authorize(file, callerUID: callerUID, epoch: grants.approvalEpoch, companions: companions) {
         case .granted: .granted
         case .refused(let reason): .refused(reason)
         }
     }
 
-    func authorize(_ file: FileRef, callerUID: uid_t, companions: @escaping @Sendable () -> Companions) -> Authorization {
+    func authorize(_ file: FileRef, callerUID: uid_t, epoch: GrantTable.ApprovalEpoch,
+                   companions: @escaping @Sendable () -> Companions) -> Authorization {
         guard callerUID == ownerUID else {
             audit?.record(.foreignUIDReject, file: file.path, ["uid": .number(Double(callerUID))])
             return .refused(.foreignUID)
@@ -170,7 +172,7 @@ public final class Gate: Sendable {
         let enqueued = state.withLock { state -> (waiter: Waiter?, refused: Bool) in
             guard !state.shuttingDown else { return (nil, true) }
             if state.pending[file.id] == nil {
-                state.pending[file.id] = Pending(file: file, companions: companions)
+                state.pending[file.id] = Pending(epoch: epoch, file: file, companions: companions)
                 state.queue.append(file.id)
             }
             var waiter: Waiter?
@@ -195,6 +197,7 @@ public final class Gate: Sendable {
     /// Wakes every waiting `open` with a refusal, cancels the prompt on screen and drops queued prompts.
     public func shutdown() {
         let waiters = state.withLock { state -> [Waiter] in
+            grants.stopApprovals()
             state.shuttingDown = true
             state.activeTask?.cancel()
             let waiters = state.pending.values.flatMap(\.waiters)
@@ -329,7 +332,7 @@ public final class Gate: Sendable {
                 state.pending[file.id]?.id == pending.id && state.pending[file.id]?.started == true
             }
             if started {
-                result = finish(outcome, file: file, companions: companions.files, settings: settings)
+                result = finish(outcome, epoch: pending.epoch, file: file, companions: companions.files, settings: settings)
             } else if case .refused(.screenLocked) = outcome {
                 audit?.record(.denied, file: file.path, ["result": .string("screen_lock")])
                 result = .denied
@@ -352,7 +355,8 @@ public final class Gate: Sendable {
         }
     }
 
-    private func finish(_ outcome: UnlockOutcome, file: FileRef, companions: [FileRef], settings: GateSettings) -> PromptResult {
+    private func finish(_ outcome: UnlockOutcome, epoch: GrantTable.ApprovalEpoch, file: FileRef,
+                        companions: [FileRef], settings: GateSettings) -> PromptResult {
         if state.withLock({ $0.shuttingDown }) { return .shutDown }
         let with: [String: JSONValue] = ["with": .string(file.path)]
         switch outcome {
@@ -379,12 +383,16 @@ public final class Gate: Sendable {
                                   with.merging(["result": .string("failed"), "error": .string(Self.describe(error))]) { $1 })
                 }
             }
-            guard !Task.isCancelled, !state.withLock({ $0.shuttingDown }), clock.now() < until else {
-                for grant in unlocked { grant.plaintext.wipe() }
-                return .timedOut
-            }
             let generation = UUID()
-            grants.install(unlocked, firstGeneration: generation)
+            let locked = unlocker.screenLocked
+            guard grants.install(unlocked, epoch: epoch, firstGeneration: generation, cancelled: {
+                locked || clock.now() >= until
+            }) != nil else {
+                if state.withLock({ $0.shuttingDown }) { return .shutDown }
+                if clock.now() >= until { return .timedOut }
+                audit?.record(.denied, file: file.path, ["result": .string("cancelled")])
+                return .denied
+            }
             audit?.record(.approved, file: file.path, ["seconds": .number(seconds)])
             for companion in added {
                 audit?.record(.approved, file: companion.path, with.merging(["seconds": .number(seconds)]) { $1 })

@@ -38,7 +38,7 @@ public final class ModuleConnection: Sendable {
     private enum Step {
         case refuse, wait
         case greet(Channel)
-        case transmit(Channel)
+        case sent, rejected
     }
 
     private static let log = Logger(subsystem: ControlIdentity.fileSystem, category: "fs")
@@ -91,7 +91,8 @@ public final class ModuleConnection: Sendable {
         case .refuse: pending.fail()
         case .wait: break
         case .greet(let channel): greet(channel)
-        case .transmit(let channel): transmit(pending, on: channel)
+        case .sent: break
+        case .rejected: pending.reject()
         }
     }
 
@@ -107,7 +108,7 @@ public final class ModuleConnection: Sendable {
             phase = .greeting(channel, waiting: waiting + [pending])
             return .wait
         case .ready(let channel):
-            return .transmit(channel)
+            return transmit(pending, on: channel) ? .sent : .rejected
         }
     }
 
@@ -149,15 +150,15 @@ public final class ModuleConnection: Sendable {
     }
 
     private func finishGreeting(_ channel: Channel) {
-        let greeted = state.withLock { state -> (waiting: [PendingRequest], again: Bool)? in
+        let greeted = state.withLock { state -> (rejected: [PendingRequest], again: Bool)? in
             guard case .greeting(channel, let waiting) = state.phase else { return nil }
             let again = state.wasReady
             state = State(phase: .ready(channel), wasReady: true)
-            return (waiting, again)
+            return (waiting.filter { !transmit($0, on: channel) }, again)
         }
         guard let greeted else { return }
         if greeted.again { onReconnect() }
-        for pending in greeted.waiting { transmit(pending, on: channel) }
+        greeted.rejected.forEach { $0.reject() }
     }
 
     private func disconnect(only channel: Channel? = nil, then next: Phase) {
@@ -171,26 +172,22 @@ public final class ModuleConnection: Sendable {
         left?.waiting.forEach { $0.fail() }
     }
 
-    private func transmit(_ pending: PendingRequest, on channel: Channel) {
-        let sent = channel.submit(pending.request) { sequence, generation in
+    private func transmit(_ pending: PendingRequest, on channel: Channel) -> Bool {
+        channel.submit(pending.request) { sequence, grant in
             let dictionary = xpc_dictionary_create(nil, nil, 0)
             ModuleTransport.set(pending.message, ModuleWire.messageKey, on: dictionary)
             xpc_dictionary_set_uint64(dictionary, ModuleTransport.sequence, sequence)
-            if let generation { ModuleTransport.setGeneration(generation, on: dictionary) }
+            if let grant { ModuleTransport.setGeneration(grant.generation, on: dictionary) }
             xpc_connection_send_message_with_reply(channel.connection, dictionary, queue) { reply in
                 guard let decoded = Self.decode(reply) else { return pending.fail() }
                 do {
                     let answer = try channel.answer(decoded, reply: reply, pending: pending,
-                                                    sequence: sequence, generation: generation)
+                                                    sequence: sequence, grant: grant)
                     pending.completion(answer)
                 } catch {
                     pending.fail()
                 }
             }
-        }
-        if !sent {
-            if case .read = pending.request { pending.completion(ModuleAnswer(reply: .failure(errno: EACCES))) }
-            else { pending.fail() }
         }
     }
 
@@ -210,11 +207,13 @@ public final class ModuleConnection: Sendable {
         }
         guard isReady else { return }
         guard let message = ModuleTransport.data(event, ModuleWire.messageKey),
-              let decoded = try? ModuleWire.decode(ModuleEvent.self, from: message),
-              let ids = ModuleTransport.data(event, ModuleTransport.revoked),
-              let revoked = try? ModuleWire.decode([UUID].self, from: ids)
+              let decoded = try? ModuleWire.decode(ModuleEvent.self, from: message)
         else { return disconnect(only: channel, then: .idle) }
-        channel.revoke(Set(revoked))
+        switch decoded {
+        case .grantsEnded(let fileIDs, let generations):
+            guard fileIDs.count == generations.count else { return disconnect(only: channel, then: .idle) }
+            channel.revoke(Set(generations))
+        }
         onEvent(decoded)
     }
 }
@@ -230,11 +229,22 @@ private final class Channel: Equatable, @unchecked Sendable {
         cancel()
     }
 
+    struct Grant: Equatable {
+        let generation: UUID
+        let sequence: UInt64
+    }
+
+    private struct Opening {
+        let sequence: UInt64
+        var revoked: Set<UUID> = []
+    }
+
     private struct State {
         var closed = false
         var cipher: ModuleCipher?
         var sequence: UInt64 = 0
-        var grants: [String: UUID] = [:]
+        var grants: [String: Grant] = [:]
+        var openings: [String: Opening] = [:]
     }
 
     private let state = Mutex(State())
@@ -247,43 +257,57 @@ private final class Channel: Equatable, @unchecked Sendable {
         }
     }
 
-    func submit(_ request: ModuleRequest, send: (UInt64, UUID?) -> Void) -> Bool {
+    func submit(_ request: ModuleRequest, send: (UInt64, Grant?) -> Void) -> Bool {
         state.withLock { state in
             guard state.cipher != nil, state.sequence < UInt64.max else { return false }
-            var generation: UUID?
+            var grant: Grant?
             switch request {
             case .read(let path, let offset, let length):
                 guard offset >= 0, (0...ModuleWire.maxReadLength).contains(length),
                       let id = state.grants[path] else { return false }
-                generation = id
-            case .close(let path, _): state.grants[path] = nil
+                grant = id
+            case .open(let path, _, _, _):
+                state.openings[path] = Opening(sequence: state.sequence + 1)
+            case .close(let path, _):
+                state.openings[path] = nil
+                state.grants[path] = nil
             default: break
             }
             state.sequence += 1
-            send(state.sequence, generation)
+            send(state.sequence, grant)
             return true
         }
     }
 
     func answer(_ decoded: ModuleReply, reply: xpc_object_t, pending: PendingRequest,
-                sequence: UInt64, generation: UUID?) throws -> ModuleAnswer {
+                sequence: UInt64, grant: Grant?) throws -> ModuleAnswer {
         try state.withLock { state in
             guard let cipher = state.cipher else { throw ModuleWireError.malformed }
+            if case .open(let path, _, _, _) = pending.request {
+                guard let opening = state.openings[path], opening.sequence == sequence else {
+                    return ModuleAnswer(reply: .failure(errno: ECANCELED))
+                }
+                state.openings[path] = nil
+                if case .failure = decoded { return ModuleAnswer(reply: decoded) }
+                guard decoded == .opened, let id = ModuleTransport.generation(of: reply) else { throw ModuleWireError.malformed }
+                guard !opening.revoked.contains(id) else { return ModuleAnswer(reply: .failure(errno: EACCES)) }
+                if state.grants[path]?.generation != id {
+                    state.grants[path] = Grant(generation: id, sequence: sequence)
+                }
+                return ModuleAnswer(reply: decoded, generation: id)
+            }
             if case .failure = decoded { return ModuleAnswer(reply: decoded) }
             switch (pending.request, decoded) {
-            case (.open(let path, _, _, _), .opened):
-                guard let id = ModuleTransport.generation(of: reply) else { throw ModuleWireError.malformed }
-                state.grants[path] = id
             case (.read(let path, _, let length), .bytes(let count)):
-                guard let generation, state.grants[path] == generation else {
+                guard let grant, state.grants[path] == grant else {
                     return ModuleAnswer(reply: .failure(errno: EACCES))
                 }
                 guard count >= 0, count <= length,
                       let payload = ModuleTransport.data(reply, ModuleWire.bytesKey, limit: count + 28)
                 else { throw ModuleWireError.malformed }
                 let bytes = try cipher.open(payload, count: count, request: pending.message,
-                                            sequence: sequence, generation: generation)
-                return ModuleAnswer(reply: decoded, bytes: bytes)
+                                            sequence: sequence, generation: grant.generation)
+                return ModuleAnswer(reply: decoded, bytes: bytes, generation: grant.generation)
             case (.read, _), (_, .bytes), (.open, _): throw ModuleWireError.malformed
             default: break
             }
@@ -292,7 +316,10 @@ private final class Channel: Equatable, @unchecked Sendable {
     }
 
     func revoke(_ ids: Set<UUID>) {
-        state.withLock { $0.grants = $0.grants.filter { !ids.contains($0.value) } }
+        state.withLock { state in
+            state.grants = state.grants.filter { !ids.contains($0.value.generation) }
+            for path in state.openings.keys { state.openings[path]?.revoked.formUnion(ids) }
+        }
     }
 
     func cancel() {
@@ -318,6 +345,11 @@ private final class PendingRequest: @unchecked Sendable {
         self.request = request
         self.message = message
         self.completion = completion
+    }
+
+    func reject() {
+        if case .read = request { completion(ModuleAnswer(reply: .failure(errno: EACCES))) }
+        else { fail() }
     }
 
     func fail() {

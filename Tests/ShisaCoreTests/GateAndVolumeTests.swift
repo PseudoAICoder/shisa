@@ -147,6 +147,22 @@ func concurrently<T: Sendable>(_ bodies: [@Sendable () -> T]) async -> [T] {
 @Suite struct GateTests {
     let hold = GateSettings(mode: .hold, hold: 1.5, window: 5)
 
+    @Test(arguments: SessionEvent.allCases)
+    func sessionChangeDuringDecryptionRevokesTheOpen(_ event: SessionEvent) async throws {
+        let fixture = try GateFixture(settings: hold)
+        let file = fixture.ref(fixture.entries[0])
+        let database = fixture.vault.database
+        let handler = SessionEventHandler(grants: fixture.grants, audit: nil) { _ in nil }
+        let gate = Gate(grants: fixture.grants, unlocker: fixture.unlocker, audit: nil, ownerUID: getuid(), settings: hold) { id in
+            let document = try database.document(fileID: id)
+            handler.handle(event)
+            return document
+        }
+        #expect(await gate.openOnWorker(file, callerUID: getuid()) == .refused(.denied))
+        #expect(fixture.grants.liveGrants().isEmpty)
+        #expect(!fixture.grants.inCoolOff(file.id))
+    }
+
     @Test func approvalCreatesAGrantForTheWindow() async throws {
         let fixture = try GateFixture(settings: hold)
         let entry = fixture.entries[0]

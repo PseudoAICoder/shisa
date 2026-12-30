@@ -312,22 +312,20 @@ final class ShisaVolume: FSVolume, FSVolume.Handler, FSVolume.PathConfOperations
             completion(posix(EIO))
             return
         }
-        guard let request = item.access.beginRequest() else {
+        if node.kind == .directory {
+            completion(item.access.beginRequest() == nil ? posix(EACCES) : nil)
+            return
+        }
+        guard let request = item.access.beginOpen() else {
             completion(posix(EACCES))
             return
         }
-        if node.kind == .directory {
-            completion(nil)
-            return
-        }
         source.send(.open(path: item.path, caller: caller(context), write: false, kind: kind)) { [self] result in
-            switch result.reply {
-            case .opened:
-                completion(request.complete { true } == true ? nil : posix(EACCES))
-            case .failure(let code):
+            let accepted = request.finish(grant: result.reply == .opened ? result.generation : nil)
+            if case .failure(let code) = result.reply {
                 completion(posix(code))
-            default:
-                completion(posix(EACCES))
+            } else {
+                completion(accepted ? nil : posix(EACCES))
             }
         }
     }
@@ -356,7 +354,7 @@ final class ShisaVolume: FSVolume, FSVolume.Handler, FSVolume.PathConfOperations
             replyHandler(nil, posix(EINVAL))
             return
         }
-        guard let request = item.access.beginRequest() else {
+        guard let request = item.access.beginRequest(), request.grant != nil else {
             replyHandler(nil, posix(EACCES))
             return
         }
@@ -376,6 +374,7 @@ final class ShisaVolume: FSVolume, FSVolume.Handler, FSVolume.PathConfOperations
         defer { result.bytes?.wipe() }
         switch result.reply {
         case .bytes(let count):
+            guard let grant = request.grant, result.generation == grant else { throw posix(EACCES) }
             guard let bytes = result.bytes, count >= 0, count <= wanted, count == bytes.count else { throw posix(EIO) }
             let node = items.node(path: item.path) ?? ModuleNode(path: item.path, kind: .file, fileID: nil, size: 0, permissions: 0o400,
                                                                  linkCount: 1, modified: 0)
@@ -410,10 +409,9 @@ final class ShisaVolume: FSVolume, FSVolume.Handler, FSVolume.PathConfOperations
 
     private func handle(_ event: ModuleEvent) {
         switch event {
-        case .grantsEnded(let fileIDs):
-            let targets = items.revokeTargets(fileIDs: fileIDs)
-            access.invalidate(targets.map(\.access))
-            revoke(targets)
+        case .grantsEnded(let fileIDs, let generations):
+            let revoked = Set(generations)
+            revoke(items.revokeTargets(fileIDs: fileIDs).filter { $0.access.revoke(revoked) })
         }
     }
 

@@ -341,8 +341,7 @@ public struct EpochChange: Sendable {
               replacement.recipients.filter({ $0.deviceTag == nil })
                 == original.recipients.filter({ $0.deviceTag == nil })
         else { throw refuse(.checkWraps, "file \(id): the new document changes more than the device wrap") }
-        let fileKey = try StoreCrypto.unwrapFileKey(replacement, expectedID: id, device: new)
-        let content = try StoreCrypto.open(replacement, expectedID: id, fileKey: fileKey)
+        let content = try StoreCrypto.decrypt(replacement, expectedID: id, device: new)
         defer { content.wipe() }
         guard content.count == replacement.plaintextSize else { throw refuse(.checkWraps, "file \(id): wrong size") }
     }
@@ -409,6 +408,7 @@ public struct EpochChange: Sendable {
             record(.deleteOldItems, "kept", ["detail": .string(ready)])
             return
         }
+        try newSecrets.upgradeIntegrityKey(matching: integrityKey)
         do {
             try oldSecrets.delete(.deviceMLKEM)
             try reached(.oldItemHalfDeleted)

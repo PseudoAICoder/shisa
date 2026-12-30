@@ -1,9 +1,54 @@
+import Foundation
 import Testing
 @testable import ShisaCore
 
 @Suite struct VolumeDataAccessTests {
     private enum CacheError: Error {
         case rejected
+    }
+
+    @Test(arguments: [false, true])
+    func sameGrantPreservesPendingReadOnlyWithoutAClose(close: Bool) throws {
+        let volume = VolumeDataAccess()
+        let item = VolumeDataAccess.Item(volume: volume)
+        #expect(volume.activate())
+        let grant = UUID()
+        #expect(item.beginOpen()?.finish(grant: grant) == true)
+        let read = try #require(item.beginRequest())
+        if close { volume.invalidate([item]) }
+        #expect(item.beginOpen()?.finish(grant: grant) == true)
+        #expect(read.complete { true } == (close ? nil : true))
+    }
+
+    @Test func expiryOfAnOlderGrantDoesNotRevokeARenewedRead() throws {
+        let volume = VolumeDataAccess()
+        let item = VolumeDataAccess.Item(volume: volume)
+        #expect(volume.activate())
+        let old = UUID()
+        let renewed = UUID()
+        #expect(item.beginOpen()?.finish(grant: old) == true)
+        let oldRead = try #require(item.beginRequest())
+        #expect(item.beginOpen()?.finish(grant: renewed) == true)
+        let read = try #require(item.beginRequest())
+        #expect(!item.revoke([old]))
+        #expect(oldRead.complete { true } == nil)
+        #expect(read.grant == renewed)
+        #expect(read.complete { true } == true)
+        #expect(item.revoke([renewed]))
+        #expect(read.complete { true } == nil)
+    }
+
+    @Test func expiryDuringOpenOnlyRejectsTheExpiredGeneration() throws {
+        let volume = VolumeDataAccess()
+        let item = VolumeDataAccess.Item(volume: volume)
+        #expect(volume.activate())
+        let old = UUID()
+        let opening = try #require(item.beginOpen())
+        #expect(!item.revoke([old]))
+        #expect(!opening.finish(grant: old))
+        let renewed = try #require(item.beginOpen())
+        #expect(!item.revoke([old]))
+        #expect(renewed.finish(grant: UUID()))
     }
 
     @Test func grantEndInvalidatesOnlyRequestsForItsItems() throws {

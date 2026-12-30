@@ -203,12 +203,16 @@ final class AtomicCounter: Sendable {
         let key = SymmetricKey(size: .bits256)
         var legacy = key.withUnsafeBytes { Data($0) }
         var stored = Data()
-        let migrated = try envelope().load(&legacy) { stored = $0 }
+        let migrated = try envelope().load(&legacy)
+        #expect(legacy.isEmpty)
+        legacy = key.withUnsafeBytes { Data($0) }
+        try envelope().upgrade(&legacy, matching: migrated) { stored = $0 }
         #expect(legacy.isEmpty)
         #expect(migrated == key)
         #expect(stored.count > VaultSecrets.integrityKeyByteCount)
         #expect(key.withUnsafeBytes { stored.range(of: Data($0)) } == nil)
-        let reopened = try envelope().load(&stored) { _ in Issue.record("Unexpected second migration") }
+        try envelope().upgrade(&stored, matching: key) { _ in Issue.record("Unexpected second migration") }
+        let reopened = try envelope().load(&stored)
         #expect(reopened == key)
     }
 
@@ -217,12 +221,39 @@ final class AtomicCounter: Sendable {
         let original = key.withUnsafeBytes { Data($0) }
         var item = original
         #expect(throws: SecretItemError.lockedRetryAfterUnlock) {
-            try envelope().load(&item) { _ in throw SecretItemError.lockedRetryAfterUnlock }
+            try envelope().upgrade(&item, matching: key) { _ in throw SecretItemError.lockedRetryAfterUnlock }
         }
         #expect(item.isEmpty)
         var retry = original
-        let recovered = try envelope().load(&retry) { _ in }
+        var saved = Data()
+        try envelope().upgrade(&retry, matching: key) { saved = $0 }
+        let recovered = try envelope().load(&saved)
         #expect(recovered == key)
+    }
+
+    @Test func mismatchedLegacyItemIsNeverReplaced() throws {
+        var legacy = Data(repeating: 1, count: 32)
+        let expected = SymmetricKey(size: .bits256)
+        #expect(throws: SecretItemError.malformed(service: service, account: SecretItemNames.integrityAccount)) {
+            try envelope().upgrade(&legacy, matching: expected) { _ in Issue.record("Replaced a different key") }
+        }
+        #expect(legacy.isEmpty)
+    }
+
+    @Test func temporaryFailuresKeepTheirErrorAndDoNotReplaceTheKey() throws {
+        let key = SymmetricKey(size: .bits256)
+        var legacy = key.withUnsafeBytes { Data($0) }
+        let unavailable = IntegrityKeyEnvelope(group: "test.e1", service: service, generate: {
+            throw DeviceKeyError.secureEnclaveUnavailable
+        }, agree: { _, _ in throw SecureBytesError.allocationFailed })
+        #expect(throws: DeviceKeyError.secureEnclaveUnavailable) {
+            try unavailable.upgrade(&legacy, matching: key) { _ in Issue.record("Unexpected write") }
+        }
+        var saved = try envelope().wrap(key)
+        #expect(throws: SecureBytesError.allocationFailed) {
+            try unavailable.load(&saved)
+        }
+        #expect(try envelope().load(&saved) == key)
     }
 
     @Test func failedVerificationDoesNotReplaceTheItem() throws {
@@ -231,7 +262,7 @@ final class AtomicCounter: Sendable {
         })
         var item = Data(repeating: 9, count: 32)
         #expect(throws: SecretItemError.malformed(service: service, account: SecretItemNames.integrityAccount)) {
-            try broken.load(&item) { _ in Issue.record("Replaced without verification") }
+            try broken.upgrade(&item, matching: SymmetricKey(data: Data(repeating: 9, count: 32))) { _ in Issue.record("Replaced without verification") }
         }
     }
 
@@ -240,19 +271,41 @@ final class AtomicCounter: Sendable {
         var stored = try envelope().wrap(key)
         let next = envelope(group: "test.e2")
         #expect(throws: SecretItemError.malformed(service: service, account: SecretItemNames.integrityAccount)) {
-            try next.load(&stored) { _ in Issue.record("Unexpected migration") }
+            try next.load(&stored)
         }
         var copied = try next.wrap(key)
-        let loaded = try next.load(&copied) { _ in Issue.record("Unexpected migration") }
+        let loaded = try next.load(&copied)
         #expect(loaded == key)
         copied[copied.count - 1] ^= 1
         #expect(throws: SecretItemError.malformed(service: service, account: SecretItemNames.integrityAccount)) {
-            try next.load(&copied) { _ in Issue.record("Replaced damaged item") }
+            try next.load(&copied)
         }
     }
 }
 
 extension DeviceKeyTests {
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["SHISA_TEST_KEYCHAIN_GROUP"] != nil,
+                   "needs a test runner signed for SHISA_TEST_KEYCHAIN_GROUP"))
+    func entitledKeychainPreservesTheLegacyItemUntilUpgrade() throws {
+        let group = try #require(ProcessInfo.processInfo.environment["SHISA_TEST_KEYCHAIN_GROUP"])
+        let store = KeychainItemStore(accessGroup: group)
+        let service = "shisa.test.\(UUID().uuidString)"
+        let account = SecretItemNames.integrityAccount
+        let key = SymmetricKey(size: .bits256)
+        let legacy = key.withUnsafeBytes { Data($0) }
+        try store.add(service: service, account: account, data: legacy)
+        defer { try? store.delete(service: service, account: account) }
+        #expect(try store.readIntegrityKey(service: service) == key)
+        #expect(try store.read(service: service, account: account) == legacy)
+        try store.upgradeIntegrityKey(matching: key, service: service)
+        let saved = try #require(try store.read(service: service, account: account))
+        #expect(saved.count > legacy.count)
+        #expect(try store.readIntegrityKey(service: service) == key)
+        try store.upgradeIntegrityKey(matching: key, service: service)
+        #expect(try store.read(service: service, account: account) == saved)
+    }
+
+
     @Test func enclaveWrapPreservesLegacyIntegrityKeyAcrossReload() throws {
         let service = "synthetic.integrity"
         let group = "synthetic.e1"
@@ -260,12 +313,11 @@ extension DeviceKeyTests {
         var item = original.withUnsafeBytes { Data($0) }
         var persisted = Data()
         let writer = IntegrityKeyEnvelope.secureEnclave(group: group, service: service)
-        let migrated = try writer.load(&item) { persisted = $0 }
+        try writer.upgrade(&item, matching: original) { persisted = $0 }
         #expect(item.isEmpty)
-        #expect(migrated == original)
         #expect(original.withUnsafeBytes { persisted.range(of: Data($0)) } == nil)
         let reader = IntegrityKeyEnvelope.secureEnclave(group: group, service: service)
-        let loaded = try reader.load(&persisted) { _ in Issue.record("Unexpected migration") }
+        let loaded = try reader.load(&persisted)
         #expect(loaded == original)
     }
 }

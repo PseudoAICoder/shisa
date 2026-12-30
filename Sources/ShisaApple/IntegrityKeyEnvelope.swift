@@ -20,12 +20,24 @@ struct IntegrityKeyEnvelope {
             guard let access = SecAccessControlCreateWithFlags(
                 nil, kSecAttrAccessibleWhenUnlockedThisDeviceOnly, [.privateKeyUsage], nil
             ) else { throw DeviceKeyError.accessControl("integrity key") }
-            let key = try SecureEnclave.P256.KeyAgreement.PrivateKey(accessControl: access)
+            let key = try enclaveOperation { try SecureEnclave.P256.KeyAgreement.PrivateKey(accessControl: access) }
             return (key.dataRepresentation, key.publicKey)
         }, agree: { blob, peer in
-            let key = try SecureEnclave.P256.KeyAgreement.PrivateKey(dataRepresentation: blob)
-            return try key.sharedSecretFromKeyAgreement(with: peer)
+            guard SecureEnclave.isAvailable else { throw DeviceKeyError.secureEnclaveUnavailable }
+            return try enclaveOperation {
+                let key = try SecureEnclave.P256.KeyAgreement.PrivateKey(dataRepresentation: blob)
+                return try key.sharedSecretFromKeyAgreement(with: peer)
+            }
         })
+    }
+
+    private static func enclaveOperation<T>(_ operation: () throws -> T) throws -> T {
+        do {
+            return try operation()
+        } catch {
+            if DeviceKey.isLocked(error) { throw SecretItemError.lockedRetryAfterUnlock }
+            throw DeviceKeyError.integrityKeyUnavailable
+        }
     }
 
     private var malformed: SecretItemError {
@@ -56,24 +68,23 @@ struct IntegrityKeyEnvelope {
               envelope.count > Self.version.count + Self.publicKeySize + Self.wrappedSize else { throw malformed }
         let header = envelope.dropLast(Self.wrappedSize)
         let payload = header.dropFirst(Self.version.count)
-        let peer = try PublicKey(x963Representation: payload.prefix(Self.publicKeySize))
+        guard let peer = try? PublicKey(x963Representation: payload.prefix(Self.publicKeySize)) else { throw malformed }
         let secret = try agree(Data(payload.dropFirst(Self.publicKeySize)), peer)
-        return try AES.KeyWrap.unwrap(envelope.suffix(Self.wrappedSize), using: wrappingKey(secret, header: header))
+        let key = wrappingKey(secret, header: header)
+        guard let result = try? AES.KeyWrap.unwrap(envelope.suffix(Self.wrappedSize), using: key) else { throw malformed }
+        return result
     }
 
-    func load(_ item: inout Data, replace: (Data) throws -> Void) throws -> SymmetricKey {
-        do {
-            guard item.count == VaultSecrets.integrityKeyByteCount else { return try unwrap(item) }
-            let legacy = try SecureBytes(consuming: &item)
-            defer { legacy.wipe() }
-            let key = try legacy.withUnsafeBytes { SymmetricKey(data: $0) }
-            try replace(wrap(key))
-            return key
-        } catch let error as SecretItemError {
-            throw error
-        } catch {
-            if DeviceKey.isLocked(error) { throw SecretItemError.lockedRetryAfterUnlock }
-            throw malformed
-        }
+    func load(_ item: inout Data) throws -> SymmetricKey {
+        guard item.count == VaultSecrets.integrityKeyByteCount else { return try unwrap(item) }
+        let legacy = try SecureBytes(consuming: &item)
+        defer { legacy.wipe() }
+        return try legacy.withUnsafeBytes { SymmetricKey(data: $0) }
+    }
+
+    func upgrade(_ item: inout Data, matching expected: SymmetricKey, replace: (Data) throws -> Void) throws {
+        let legacy = item.count == VaultSecrets.integrityKeyByteCount
+        guard try load(&item) == expected else { throw malformed }
+        if legacy { try replace(wrap(expected)) }
     }
 }

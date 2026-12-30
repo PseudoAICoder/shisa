@@ -21,6 +21,36 @@ import Testing
         #expect(!table.inCoolOff("a") && !table.inCoolOff("b"))
     }
 
+    @Test func revocationRejectsAndWipesTheWholePendingBatch() throws {
+        let table = GrantTable(clock: clock)
+        let epoch = table.approvalEpoch
+        let a = try bytes(), b = try bytes()
+        let batch = [
+            NewGrant(fileID: "a", plaintext: a, source: .open, expiry: .at(.distantFuture), endOnLock: false),
+            NewGrant(fileID: "b", plaintext: b, source: .open, expiry: .at(.distantFuture)),
+        ]
+        table.endForScreenLock()
+        let fresh = try bytes()
+        table.add(fileID: "a", plaintext: fresh, source: .open, expiry: .at(.distantFuture))
+        table.observeStarts { _ in Issue.record("a revoked batch must not start grants") }
+        #expect(table.install(batch, epoch: epoch) == nil)
+        #expect(a.wiped && b.wiped)
+        #expect(table.liveGrant("a") === fresh)
+        #expect(table.liveGrant("b") == nil)
+    }
+
+    @Test func cancelledApprovalCannotPublish() async throws {
+        let table = GrantTable(clock: clock)
+        let grant = NewGrant(fileID: "a", plaintext: try bytes(), source: .run, expiry: .at(.distantFuture))
+        let result = await Task {
+            withUnsafeCurrentTask { $0?.cancel() }
+            return table.install([grant], epoch: table.approvalEpoch)
+        }.value
+        #expect(result == nil)
+        #expect(grant.plaintext.wiped)
+        #expect(table.liveGrants().isEmpty)
+    }
+
     @Test func grantExpiresAndIsWiped() throws {
         let table = GrantTable(clock: clock)
         let plaintext = try bytes()
@@ -179,5 +209,20 @@ import Testing
         }
         table.endAll(reason: .daemonStop)
         #expect(table.liveGrants().isEmpty)
+    }
+}
+
+extension GrantTableTests {
+    @Test(arguments: [GrantEndReason.updated, .deleted, .unprotected])
+    func fileChangesInvalidateAnApprovalBeforeItsFirstGrant(reason: GrantEndReason) throws {
+        let table = GrantTable(clock: clock)
+        let epoch = table.approvalEpoch
+        let pending = NewGrant(fileID: "a", plaintext: try bytes(), source: .open, expiry: .at(.distantFuture))
+        let other = NewGrant(fileID: "b", plaintext: try bytes(), source: .open, expiry: .at(.distantFuture))
+        #expect(table.end("a", reason: reason).isEmpty)
+        #expect(table.install([pending], epoch: epoch) == nil)
+        #expect(pending.plaintext.wiped)
+        #expect(table.install([other], epoch: epoch) != nil)
+        #expect(table.liveGrant("b") === other.plaintext)
     }
 }

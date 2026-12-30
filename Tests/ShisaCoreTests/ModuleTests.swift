@@ -31,7 +31,7 @@ import Testing
         for reply in replies {
             #expect(try ModuleWire.decode(ModuleReply.self, from: ModuleWire.encode(reply)) == reply)
         }
-        let event = ModuleEvent.grantsEnded(fileIDs: ["a", "b"])
+        let event = ModuleEvent.grantsEnded(fileIDs: ["a", "b"], generations: [UUID(), UUID()])
         #expect(try ModuleWire.decode(ModuleEvent.self, from: ModuleWire.encode(event)) == event)
     }
 
@@ -135,6 +135,28 @@ final class CountingUnlocks: Sendable {
         var bytes = Data()
         let reply = service.handle(.read(path: path, offset: 0, length: length), session: session) { bytes = Data($0) }
         return (reply, bytes)
+    }
+
+    @Test(arguments: [false, true])
+    func queuedOpenCannotRunAfterCloseOrNewOpen(reopen: Bool) throws {
+        let fixture = try GateFixture(settings: hold)
+        let service = service(fixture)
+        let session = ModuleSession()
+        let path = fixture.path(fixture.entries[0])
+        let request = ModuleRequest.open(path: path, caller: owner, write: false, kind: .open)
+        let ticket = try #require(session.beginOpen(path))
+        if reopen {
+            #expect(service.handle(request, session: session) == .opened)
+        } else {
+            #expect(service.handle(.close(path: path, caller: owner), session: session) == .closed)
+        }
+        let late = service.handleAuthenticated(request, session: session, openTicket: ticket) { _, _ in
+            Issue.record("unexpected delivery")
+        }
+        #expect(late == .failure(errno: ECANCELED))
+        #expect(session.openPaths == (reopen ? [path] : []))
+        #expect(fixture.approver.callCount == (reopen ? 1 : 0))
+        service.end(session)
     }
 
     @Test func helloAnswersWithTheVersion() throws {
@@ -338,7 +360,10 @@ final class CountingUnlocks: Sendable {
 
         fixture.approver.set(.approve)
         #expect(await open(path, on: service, session: holder) == .opened)
+        let originalHandle = try #require(holder.handle(for: path))
         #expect(await open(path, on: service, session: holder, kind: .upgrade) == .opened)
+        #expect(holder.handle(for: path) == originalHandle)
+        #expect(fixture.volume.openHandleCount == 1)
         #expect(fixture.approver.callCount == 1)
 
         fixture.grants.end(entry.id, reason: .lock)

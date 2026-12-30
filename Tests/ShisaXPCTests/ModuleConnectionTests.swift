@@ -16,13 +16,16 @@ private final class FakeDaemon: @unchecked Sendable {
     private var awaitingHello: Set<ObjectIdentifier> = []
     private var unanswered: [xpc_object_t] = []
     private var opened = 0
-    private let generation = UUID()
+    private var currentGeneration = UUID()
+    var generation: UUID { lock.withLock { currentGeneration } }
+    func renew() { lock.withLock { currentGeneration = UUID() } }
+    private var delayFirstOpen: Bool
     private var delayed: [(xpc_connection_t, xpc_object_t)] = []
     private let delayReads: Bool
 
-    var hasDelayedRead: Bool { lock.withLock { !delayed.isEmpty } }
+    var hasDelayedReply: Bool { lock.withLock { !delayed.isEmpty } }
 
-    func releaseReads() {
+    func releaseReplies() {
         let messages = lock.withLock {
             defer { delayed.removeAll() }
             return delayed
@@ -32,8 +35,10 @@ private final class FakeDaemon: @unchecked Sendable {
 
     private let alterPayload: @Sendable (Data) -> Data
 
-    init(delayReads: Bool = false, alterPayload: @escaping @Sendable (Data) -> Data = { $0 }, reply: @escaping Reply = { $0 == .hello ? .hello(version: ModuleWire.version) : .opened }) {
+    init(delayReads: Bool = false, delayFirstOpen: Bool = false,
+         alterPayload: @escaping @Sendable (Data) -> Data = { $0 }, reply: @escaping Reply = { $0 == .hello ? .hello(version: ModuleWire.version) : .opened }) {
         self.delayReads = delayReads
+        self.delayFirstOpen = delayFirstOpen
         self.alterPayload = alterPayload
         self.reply = reply
         xpc_connection_set_event_handler(listener) { [weak self] peer in
@@ -59,7 +64,6 @@ private final class FakeDaemon: @unchecked Sendable {
     func broadcast(_ event: ModuleEvent) throws {
         let message = xpc_dictionary_create(nil, nil, 0)
         Self.set(try ModuleWire.encode(event), in: message)
-        ModuleTransport.set(try ModuleWire.encode([generation]), ModuleTransport.revoked, on: message)
         lock.withLock { peers }.forEach { xpc_connection_send_message($0, message) }
     }
 
@@ -115,6 +119,7 @@ private final class FakeDaemon: @unchecked Sendable {
             lock.withLock { unanswered.append(answer) }
             return
         }
+        let generation = self.generation
         switch request {
         case .hello:
             try? transport.greet(message, reply: answer)
@@ -132,11 +137,16 @@ private final class FakeDaemon: @unchecked Sendable {
         default: break
         }
         Self.set(data, in: answer)
-        if delayReads, case .read = request {
-            lock.withLock { delayed.append((connection, answer)) }
-        } else {
-            xpc_connection_send_message(connection, answer)
+        let held = lock.withLock {
+            switch request {
+            case .open where delayFirstOpen: delayFirstOpen = false
+            case .read where delayReads: break
+            default: return false
+            }
+            delayed.append((connection, answer))
+            return true
         }
+        if !held { xpc_connection_send_message(connection, answer) }
     }
 }
 
@@ -150,7 +160,7 @@ private final class Answers: Sendable {
     }
 }
 
-@Suite struct ModuleConnectionTests {
+@Suite(.serialized) struct ModuleConnectionTests {
     private static let request = ModuleRequest.list(directory: ModulePath.root)
     private static let failure = ModuleReply.failure(errno: EIO)
 
@@ -196,7 +206,7 @@ private final class Answers: Sendable {
         }
         try #require(waitUntil { answers.all.count == 2 })
         #expect(answers.all.last == (tamper ? Self.failure : .bytes(count: marker.count)))
-        try daemon.broadcast(.grantsEnded(fileIDs: ["a"]))
+        try daemon.broadcast(.grantsEnded(fileIDs: ["a"], generations: [daemon.generation]))
         try #require(waitUntil { !events.events.isEmpty })
         connection.send(read, completion: answers.add)
         #expect(waitUntil { answers.all.last == .failure(errno: EACCES) })
@@ -225,16 +235,135 @@ private final class Answers: Sendable {
             #expect(answer.bytes == nil)
             answers.add(answer)
         }
-        try #require(waitUntil { daemon.hasDelayedRead })
+        try #require(waitUntil { daemon.hasDelayedReply })
         if disconnect {
             connection.close()
         } else {
-            try daemon.broadcast(.grantsEnded(fileIDs: ["a"]))
+            try daemon.broadcast(.grantsEnded(fileIDs: ["a"], generations: [daemon.generation]))
             try #require(waitUntil { !events.events.isEmpty })
         }
-        daemon.releaseReads()
+        daemon.releaseReplies()
         try #require(waitUntil { answers.all.count == 2 })
         #expect(answers.all.last == (disconnect ? Self.failure : .failure(errno: EACCES)))
+    }
+
+    @Test(arguments: [false, true])
+    func lateOpenCannotUndoCloseOrReplaceANewerOpen(reopen: Bool) throws {
+        let daemon = FakeDaemon(delayFirstOpen: true, reply: { request in
+            switch request {
+            case .hello: .hello(version: ModuleWire.version)
+            case .open: .opened
+            case .close: .closed
+            case .read: .bytes(count: 9)
+            default: nil
+            }
+        })
+        let connection = connection(to: daemon)
+        connection.open()
+        defer { connection.close() }
+        let answers = Answers()
+        let caller = ModuleCaller(realUID: 501, effectiveUID: 501)
+        let open = ModuleRequest.open(path: "/a", caller: caller, write: false, kind: .open)
+        connection.send(open, completion: answers.add)
+        try #require(waitUntil { daemon.hasDelayedReply })
+        daemon.renew()
+        connection.send(reopen ? open : .close(path: "/a", caller: caller), completion: answers.add)
+        try #require(waitUntil { answers.all == [reopen ? .opened : .closed] })
+        daemon.releaseReplies()
+        try #require(waitUntil { answers.all.last == .failure(errno: ECANCELED) })
+        connection.send(.read(path: "/a", offset: 0, length: 9)) { answer in
+            defer { answer.bytes?.wipe() }
+            if reopen { #expect(answer.generation == daemon.generation) }
+            answers.add(answer)
+        }
+        #expect(waitUntil { answers.all.last == (reopen ? .bytes(count: 9) : .failure(errno: EACCES)) })
+    }
+
+    @Test func expiryRejectsALateOpenReply() throws {
+        let daemon = FakeDaemon(delayFirstOpen: true)
+        let events = EventRecorder()
+        let connection = connection(to: daemon, onEvent: events.add)
+        connection.open()
+        defer { connection.close() }
+        let answers = Answers()
+        let caller = ModuleCaller(realUID: 501, effectiveUID: 501)
+        connection.send(.open(path: "/a", caller: caller, write: false, kind: .open), completion: answers.add)
+        try #require(waitUntil { daemon.hasDelayedReply })
+        try daemon.broadcast(.grantsEnded(fileIDs: ["a"], generations: [daemon.generation]))
+        try #require(waitUntil { !events.events.isEmpty })
+        daemon.releaseReplies()
+        #expect(waitUntil { answers.all == [.failure(errno: EACCES)] })
+    }
+
+    @Test(arguments: [ModuleOpenKind.open, .upgrade], [false, true])
+    func sameGrantPreservesDelayedReadOnlyWithoutAClose(kind: ModuleOpenKind, close: Bool) throws {
+        let daemon = FakeDaemon(delayReads: true, reply: { request in
+            switch request {
+            case .hello: .hello(version: ModuleWire.version)
+            case .open: .opened
+            case .close: .closed
+            case .read: .bytes(count: 9)
+            default: nil
+            }
+        })
+        let connection = connection(to: daemon)
+        connection.open()
+        defer { connection.close() }
+        let answers = Answers()
+        let reads = Answers()
+        let caller = ModuleCaller(realUID: 501, effectiveUID: 501)
+        connection.send(.open(path: "/a", caller: caller, write: false, kind: .open), completion: answers.add)
+        try #require(waitUntil { answers.all == [.opened] })
+        connection.send(.read(path: "/a", offset: 0, length: 9)) { answer in
+            defer { answer.bytes?.wipe() }
+            if close { #expect(answer.bytes == nil) }
+            else { #expect(answer.bytes?.count == 9) }
+            reads.add(answer)
+        }
+        try #require(waitUntil { daemon.hasDelayedReply })
+        if close {
+            connection.send(.close(path: "/a", caller: caller), completion: answers.add)
+            try #require(waitUntil { answers.all.last == .closed })
+        }
+        connection.send(.open(path: "/a", caller: caller, write: false, kind: kind), completion: answers.add)
+        try #require(waitUntil { answers.all.filter { $0 == .opened }.count == 2 })
+        daemon.releaseReplies()
+        #expect(waitUntil { reads.all == [close ? .failure(errno: EACCES) : .bytes(count: 9)] })
+    }
+
+    @Test func oldExpiryDuringRenewedReadPreservesNewGrant() throws {
+        let daemon = FakeDaemon(delayReads: true, reply: { request in
+            switch request {
+            case .hello: .hello(version: ModuleWire.version)
+            case .open: .opened
+            case .read: .bytes(count: 9)
+            default: nil
+            }
+        })
+        let events = EventRecorder()
+        let connection = connection(to: daemon, onEvent: events.add)
+        connection.open()
+        defer { connection.close() }
+        let answers = Answers()
+        let caller = ModuleCaller(realUID: 501, effectiveUID: 501)
+        let open = ModuleRequest.open(path: "/a", caller: caller, write: false, kind: .open)
+        connection.send(open, completion: answers.add)
+        try #require(waitUntil { answers.all == [.opened] })
+        let old = daemon.generation
+        daemon.renew()
+        connection.send(open, completion: answers.add)
+        try #require(waitUntil { answers.all == [.opened, .opened] })
+        connection.send(.read(path: "/a", offset: 0, length: 9)) { answer in
+            defer { answer.bytes?.wipe() }
+            #expect(answer.generation == daemon.generation)
+            #expect(answer.bytes?.count == 9)
+            answers.add(answer)
+        }
+        try #require(waitUntil { daemon.hasDelayedReply })
+        try daemon.broadcast(.grantsEnded(fileIDs: ["a"], generations: [old]))
+        try #require(waitUntil { !events.events.isEmpty })
+        daemon.releaseReplies()
+        #expect(waitUntil { answers.all.last == .bytes(count: 9) })
     }
 
     @Test func requestsWaitForTheHelloAndThenGoOut() {
@@ -397,8 +526,8 @@ private final class Answers: Sendable {
         let connection = connection(to: daemon, onEvent: received.add)
         connection.open()
         #expect(call(connection) == .opened)
-        try daemon.broadcast(.grantsEnded(fileIDs: ["a"]))
-        #expect(waitUntil { received.events == [.grantsEnded(fileIDs: ["a"])] })
+        try daemon.broadcast(.grantsEnded(fileIDs: ["a"], generations: [daemon.generation]))
+        #expect(waitUntil { received.events == [.grantsEnded(fileIDs: ["a"], generations: [daemon.generation])] })
     }
 }
 

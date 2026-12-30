@@ -231,13 +231,14 @@ final class Running: Sendable {
         self.end = end
         let config = try Config.load(from: paths.configFile)
         self.audit = audit
-        let (secrets, database) = try Self.checkedSecrets {
+        let (secrets, database, integrityKey) = try Self.checkedSecrets {
             let secrets = VaultSecretsSetup.make(environment: environment)
-            let database = try VaultDatabase.open(at: paths.databaseFile, integrityKey: try secrets.integrityKey()) { failure in
+            let integrityKey = try secrets.integrityKey()
+            let database = try VaultDatabase.open(at: paths.databaseFile, integrityKey: integrityKey) { failure in
                 audit.record(.integrityFailure, ["table": .string(failure.table), "key": .string(failure.key)])
                 daemonLog("integrity failure: \(failure.table) row \(failure.key) is treated as absent")
             }
-            return (secrets, database)
+            return (secrets, database, integrityKey)
         }
         let epoch = RuntimeChecks.storeEpoch(bundle: KeychainConfiguration.securityEpoch, store: database.epoch)
         guard !epoch.blocksMount else { throw RuntimeCheckFailure(check: epoch) }
@@ -245,6 +246,7 @@ final class Running: Sendable {
         let approval = try Self.checkedSecrets {
             try ApprovalSetup.make(environment: environment, secrets: secrets, recipients: recipients)
         }
+        try Self.checkedSecrets { try secrets.upgradeIntegrityKey(matching: integrityKey) }
         watchedParent = approval.watchedParent
         approvalMode = approval.modeName
         let store = VaultStore(paths: paths, database: database)
@@ -305,23 +307,27 @@ final class Running: Sendable {
             controlHandler.settleLinks(ids, startup: startup)
         }, confirm: { controlHandler.confirmReplacements($0) }, notify: { $0.forEach { events.report(.linksSettled($0)) } })
         self.linkEventWatcher = linkEventWatcher
-        controlHandler.observeLinkChanges { linkEventWatcher.linksChanged() }
+        controlHandler.observeLinkChanges { [weak linkEventWatcher] in linkEventWatcher?.linksChanged() }
         let folderWatcher = FolderWatcher(paths: paths, events: events, folders: { volume.catalog.folders },
                                           scan: { controlHandler.scanWatchedFolders() }, review: { linkEventWatcher.review($0) },
                                           confirm: { controlHandler.confirmIntake() }, nextAsk: { controlHandler.nextIntakeAsk() })
         self.folderWatcher = folderWatcher
-        controlHandler.observeFolderChanges { folderWatcher.foldersChanged() }
+        controlHandler.observeFolderChanges { [weak folderWatcher] in folderWatcher?.foldersChanged() }
         moduleService = ModuleService(volume: volume, audit: audit, ownerUID: getuid())
         let moduleChannel = ModuleChannel(
             module: moduleService, daemonApp: module.ownApp,
             copies: moduleCopies, audit: audit, refused: { supervisor.moduleRefused() }
         )
         self.moduleChannel = moduleChannel
-        grants.observeEnds { ended in
-            moduleChannel.broadcast(.grantsEnded(fileIDs: ended.map(\.fileID)), revoked: ended.map(\.generation))
+        grants.observeEnds { [weak moduleChannel, weak volume] ended in
+            guard let volume else { return }
+            moduleChannel?.broadcast(.grantsEnded(fileIDs: ended.map(\.fileID), generations: ended.map(\.generation)))
             events.report(ended: ended, path: { volume.catalog.displayPath(fileID: $0) })
         }
-        grants.observeStarts { events.report(started: $0, path: { volume.catalog.displayPath(fileID: $0) }) }
+        grants.observeStarts { [weak volume] started in
+            guard let volume else { return }
+            events.report(started: started, path: { volume.catalog.displayPath(fileID: $0) })
+        }
         for problem in LinkCheck.problems(volume.catalog, paths: paths) {
             daemonLog("link problem: \(problem.path) \(problem.kind.rawValue)")
         }
@@ -336,6 +342,11 @@ final class Running: Sendable {
             throw SecretItemError.lockedRetryAfterUnlock
         } catch let error as SecretItemError {
             throw RuntimeCheckFailure(check: RuntimeChecks.secrets(failure: describeVaultError(error)))
+        } catch DeviceKeyError.integrityKeyUnavailable {
+            throw RuntimeCheckFailure(check: RuntimeCheck(
+                id: .integrity, outcome: .doNotMount, detail: DeviceKeyError.integrityKeyUnavailable.description,
+                fix: "Unlock the Mac and restart Shisa. Keep the existing vault and Keychain items."
+            ))
         } catch let error as DeviceKeyError where error == .publicKeyMismatch || error.isUnreadableBlob {
             throw RuntimeCheckFailure(check: RuntimeChecks.secrets(failure: describeVaultError(error)))
         } catch let error as VaultDatabaseError where error.isIntegrityFailure {
@@ -379,6 +390,7 @@ final class Running: Sendable {
         context.control.replaceSideChannel(moduleChannel)
         defer { context.control.replaceSideChannel(nil) }
         context.handler.replace(controlHandler)
+        defer { context.handler.vaultChanged() }
         events.report(.vaultOpened(reason))
         folderWatcher.start()
         defer { folderWatcher.stop() }
@@ -433,11 +445,11 @@ final class Running: Sendable {
     }
 
     func beginShutdown() {
-        controlHandler.backups.stop()
         gate.shutdown()
         for ended in grants.endAll(reason: .daemonStop) {
             recordEnd(ended)
         }
+        controlHandler.backups.stop()
     }
 
     func recordEnd(_ ended: EndedGrant) {

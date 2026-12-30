@@ -178,6 +178,46 @@ import Testing
         #expect(rig.liveContent(b) == (endOnLock ? nil : second))
     }
 
+    @Test(arguments: [false, true])
+    func explicitLockRevokesPendingApprovalsAndLeases(_ lease: Bool) async throws {
+        let rig = try ControlRig()
+        let entry = try await rig.setUpProtected("a", sampleContent(5))
+        let selection = FileSelection(paths: [entry.path])
+        let handler = rig.handler
+        rig.unlocker.set(.approveAfter {
+            handler.handle(.lock, peer: FakePeer())
+        })
+        let request: ControlRequest = lease
+            ? .lease(selection: selection, seconds: 1, endOnLock: false, command: ["cat"])
+            : .approve(selection: selection, seconds: 60, endOnLock: false)
+        #expect(isErrorCode(await rig.call(request), .denied))
+        #expect(rig.grants.liveGrants().isEmpty)
+        rig.unlocker.set(.approve)
+        #expect(isGranted(await rig.call(.approve(selection: selection, seconds: 60))))
+    }
+
+    @Test(arguments: [false, true])
+    func pendingApprovalRespectsSessionPolicy(_ endOnLock: Bool) async throws {
+        let rig = try ControlRig()
+        let entry = try await rig.setUpProtected("a", sampleContent(5))
+        let events = SessionEventHandler(grants: rig.grants, audit: nil) { _ in nil }
+        rig.unlocker.set(.approveAfter { events.handle(.sleep) })
+        let response = await rig.call(.approve(selection: FileSelection(paths: [entry.path]), seconds: 60, endOnLock: endOnLock))
+        #expect(isGranted(response) == !endOnLock)
+        #expect(rig.grants.liveGrants().isEmpty == endOnLock)
+    }
+
+    @Test func shutdownRevokesAPendingApproval() async throws {
+        let rig = try ControlRig()
+        let entry = try await rig.setUpProtected("a", sampleContent(5))
+        let gate = rig.gate
+        rig.unlocker.set(.approveAfter { gate.shutdown() })
+        let response = await rig.call(.approve(selection: FileSelection(paths: [entry.path]), seconds: 60, endOnLock: false))
+        rig.unlocker.set(.approve)
+        #expect(isErrorCode(response, .denied))
+        #expect(rig.grants.liveGrants().isEmpty)
+    }
+
     @Test func selectedTimeAppliesToOneApproval() async throws {
         let rig = try ControlRig(config: Config(windowSeconds: 60))
         let entry = try await rig.setUpProtected("a", sampleContent(5))

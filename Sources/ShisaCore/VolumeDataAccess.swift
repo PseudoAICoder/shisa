@@ -4,15 +4,60 @@ public final class VolumeDataAccess: @unchecked Sendable {
     public final class Item: @unchecked Sendable {
         fileprivate let volume: VolumeDataAccess
         fileprivate var generation = UUID()
+        fileprivate var grant: UUID?
+        fileprivate var opening: UUID?
+        fileprivate var revoked: Set<UUID> = []
 
         public init(volume: VolumeDataAccess) {
             self.volume = volume
         }
 
+        public func beginOpen() -> Open? {
+            volume.lock.withLock {
+                guard volume.state == .active else { return nil }
+                let ticket = UUID()
+                opening = ticket
+                revoked.removeAll()
+                return Open(item: self, ticket: ticket, volumeGeneration: volume.generation)
+            }
+        }
+
+        public func revoke(_ generations: Set<UUID>) -> Bool {
+            volume.lock.withLock {
+                if opening != nil { revoked.formUnion(generations) }
+                guard let grant, generations.contains(grant) else { return false }
+                self.grant = nil
+                generation = UUID()
+                return true
+            }
+        }
+
         public func beginRequest() -> Request? {
             volume.lock.withLock {
                 guard volume.state == .active else { return nil }
-                return Request(item: self, itemGeneration: generation, volumeGeneration: volume.generation)
+                return Request(item: self, itemGeneration: generation, volumeGeneration: volume.generation, grant: grant)
+            }
+        }
+    }
+
+    public struct Open: Sendable {
+        fileprivate let item: Item
+        fileprivate let ticket: UUID
+        fileprivate let volumeGeneration: UUID
+
+        @discardableResult
+        public func finish(grant: UUID?) -> Bool {
+            let volume = item.volume
+            return volume.lock.withLock {
+                guard item.opening == ticket else { return false }
+                defer {
+                    item.opening = nil
+                    item.revoked.removeAll()
+                }
+                guard volume.state == .active, volume.generation == volumeGeneration,
+                      let grant, !item.revoked.contains(grant) else { return false }
+                item.grant = grant
+                return true
             }
         }
     }
@@ -22,11 +67,14 @@ public final class VolumeDataAccess: @unchecked Sendable {
         fileprivate let itemGeneration: UUID
         fileprivate let volumeGeneration: UUID
 
+        public let grant: UUID?
+
         /// Runs a synchronous operation only if the item and volume have not been invalidated.
         public func complete<T>(_ body: () throws -> T) rethrows -> T? {
             let volume = item.volume
             return try volume.lock.withLock {
-                guard volume.state == .active, volume.generation == volumeGeneration, item.generation == itemGeneration else {
+                guard volume.state == .active, volume.generation == volumeGeneration, item.generation == itemGeneration,
+                      item.grant == grant else {
                     return nil
                 }
                 return try body()
@@ -65,6 +113,9 @@ public final class VolumeDataAccess: @unchecked Sendable {
         lock.withLock {
             for item in items where item.volume === self {
                 item.generation = UUID()
+                item.opening = nil
+                item.grant = nil
+                item.revoked.removeAll()
             }
         }
     }

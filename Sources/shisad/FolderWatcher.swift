@@ -46,15 +46,15 @@ final class FolderWatcher: Sendable {
         self.nextAsk = nextAsk
         timer = DispatchSource.makeTimerSource(queue: queue)
         askTimer = DispatchSource.makeTimerSource(queue: queue)
+        timer.setEventHandler { [weak self] in self?.runScan() }
+        timer.schedule(deadline: .distantFuture, repeating: .never)
+        timer.resume()
+        askTimer.setEventHandler { [weak self] in self?.runAsk() }
+        askTimer.schedule(deadline: .distantFuture, repeating: .never)
+        askTimer.resume()
     }
 
     func start() {
-        timer.setEventHandler { [self] in runScan() }
-        timer.schedule(deadline: .distantFuture, repeating: .never)
-        timer.resume()
-        askTimer.setEventHandler { [self] in runAsk() }
-        askTimer.schedule(deadline: .distantFuture, repeating: .never)
-        askTimer.resume()
         rescan()
     }
 

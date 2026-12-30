@@ -447,8 +447,11 @@ package final class ControlHandler: ControlRequestHandling {
     private func requireUnchanged(_ url: URL, content: Data) throws {
         let tilde = paths.tildePath(url)
         guard content.count <= VaultStore.maxFileSize else { throw VaultStoreError.tooLarge(tilde) }
-        let onDisk = try FileIO.readFile(url, limit: VaultStore.maxFileSize)
-        guard onDisk == content else { throw ControlFailure(.failure, "\(tilde) changed after it was read") }
+        guard try FileIO.matches(url, content: content, limit: VaultStore.maxFileSize) else { throw ControlFailure(.failure, "\(tilde) changed after it was read") }
+    }
+
+    private func contentChanged(_ fileID: String) {
+        grants.end(fileID, reason: .updated).forEach(recordEnd)
     }
 
     private func update(path: String, content: Data, peer: any ControlPeer) throws -> ControlResponse {
@@ -462,9 +465,8 @@ package final class ControlHandler: ControlRequestHandling {
         try requireApproval([target(file, link: link)], reason: .update, seconds: 0, source: "update", peer: peer)
         mutation.lock()
         defer { mutation.unlock() }
-        let entry = try store.update(fileID: file.id, content: content)
+        let entry = try store.update(fileID: file.id, content: content, committed: contentChanged)
         try refreshCatalog()
-        grants.end(entry.file.id, reason: .updated).forEach(recordEnd)
         audit.record(.update, file: tilde, ["size": .number(Double(entry.file.size)), "version": .string(lastVersionID(of: entry.file.id))])
         return .entry(entry)
     }
@@ -586,9 +588,8 @@ package final class ControlHandler: ControlRequestHandling {
     }
 
     func reimportReplaced(_ url: URL, tilde: String, fields: [String: JSONValue]) throws -> FileEntry {
-        let entry = try store.reimport(url)
+        let entry = try store.reimport(url, committed: contentChanged)
         try refreshCatalog()
-        grants.end(entry.file.id, reason: .updated).forEach(recordEnd)
         recordReimport(entry, tilde: tilde, fields: fields)
         return entry
     }
@@ -877,7 +878,16 @@ package final class ControlHandler: ControlRequestHandling {
         try FileIO.fsyncDirectory(directory)
     }
 
+    private func publish(_ new: [NewGrant], epoch: GrantTable.ApprovalEpoch, peer: any ControlPeer) throws {
+        let locked = new.contains(where: { $0.endOnLock }) && unlocker.screenLocked
+        guard let ended = grants.install(new, epoch: epoch, cancelled: { locked || peer.waitForClosure(timeout: 0) }) else {
+            throw ControlFailure(.denied, "approval cancelled")
+        }
+        ended.forEach(recordEnd)
+    }
+
     private func approve(_ selection: FileSelection, seconds: Int?, endOnLock: Bool, peer: any ControlPeer) throws -> ControlResponse {
+        let epoch = grants.approvalEpoch
         let targets = try resolve(selection)
         let settings = config.withLock { $0 }
         let requested = seconds ?? settings.windowSeconds
@@ -889,9 +899,9 @@ package final class ControlHandler: ControlRequestHandling {
         let lifetime = session.accessSeconds.map { min(settings.maxApproveSeconds, Config.maxWindowSeconds, max(1, $0)) } ?? initial
         let decrypted = try decryptAll(session, Unlocking.all(targets, expansion), source: "approve")
         let until = Date().addingTimeInterval(TimeInterval(lifetime))
-        grants.add(decrypted.map { unlocking, plaintext in
+        try publish(decrypted.map { unlocking, plaintext in
             NewGrant(fileID: unlocking.target.file.id, plaintext: plaintext, source: .approve, expiry: .at(until), endOnLock: endOnLock)
-        }).forEach(recordEnd)
+        }, epoch: epoch, peer: peer)
         for (unlocking, _) in decrypted {
             audit.record(.approved, file: unlocking.target.path,
                          unlocking.fields(["source": .string("approve"), "seconds": .number(Double(lifetime))]))
@@ -904,6 +914,7 @@ package final class ControlHandler: ControlRequestHandling {
         let granted: [GrantInfo]
         do {
             guard !command.isEmpty else { throw ControlFailure(.usage, "a lease needs a command") }
+            let epoch = grants.approvalEpoch
             let targets = try resolve(selection)
             let settings = config.withLock { $0 }
             let requested = seconds ?? settings.maxLeaseSeconds
@@ -915,9 +926,9 @@ package final class ControlHandler: ControlRequestHandling {
                                               source: "run", peer: peer)
             let decrypted = try decryptAll(session, Unlocking.all(targets, expansion), source: "run")
             let cap = Date().addingTimeInterval(TimeInterval(lifetime))
-            grants.add(decrypted.map { unlocking, plaintext in
+            try publish(decrypted.map { unlocking, plaintext in
                 NewGrant(fileID: unlocking.target.file.id, plaintext: plaintext, source: .run, expiry: .lease(id: leaseID, cap: cap), endOnLock: endOnLock)
-            }).forEach(recordEnd)
+            }, epoch: epoch, peer: peer)
             for (unlocking, _) in decrypted {
                 audit.record(.approved, file: unlocking.target.path,
                              unlocking.fields(["source": .string("run"), "seconds": .number(Double(lifetime))]))

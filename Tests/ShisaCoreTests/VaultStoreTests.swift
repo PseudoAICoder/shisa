@@ -361,3 +361,24 @@ extension VaultStoreTests {
         }
     }
 }
+
+extension VaultStoreTests {
+    @Test func reimportRevokesOldContentEvenIfLinkRepairFails() throws {
+        let fixture = try VaultFixture()
+        let entry = try fixture.store().protect(fixture.target)
+        let grants = GrantTable()
+        let previous = try SecureBytes(count: 32)
+        grants.add(fileID: entry.file.id, plaintext: previous, source: .open, expiry: .at(.distantFuture))
+        try FileManager.default.removeItem(at: fixture.target)
+        let replacement = fakeContent(77)
+        try writeFile(replacement, at: fixture.target)
+        #expect(throws: FileIOError.self) {
+            try fixture.store().reimport(fixture.target) { id in
+                grants.end(id, reason: .updated)
+                #expect(unlink(fixture.target.path) == 0)
+            }
+        }
+        #expect(previous.wiped)
+        #expect(try fixture.vault.decryptBoth(fileID: entry.file.id).0 == replacement)
+    }
+}

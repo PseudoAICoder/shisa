@@ -212,12 +212,14 @@ public struct VaultStore: Sendable {
     }
 
     /// Re-encrypts new content for an active file under a fresh file key. The old content is kept as a version.
-    public func update(fileID: String, content: some DataProtocol, cause: VersionCause = .update, now: Date = Date()) throws -> FileEntry {
+    public func update(fileID: String, content: some DataProtocol, cause: VersionCause = .update,
+                       now: Date = Date(), committed: (String) -> Void = { _ in }) throws -> FileEntry {
         guard let file = try database.file(id: fileID) else { throw VaultDatabaseError.fileNotFound(fileID) }
         guard file.state == .active else { throw VaultStoreError.fileDeleted(fileID) }
         guard content.count <= Self.maxFileSize else { throw VaultStoreError.tooLarge(file.name) }
         let document = try StoreCrypto.seal(content, id: fileID, to: recipients)
         let change = try database.replaceContent(fileID: fileID, document: document, size: content.count, cause: cause, now: now)
+        committed(fileID)
         try verify(fileID: fileID)
         try verifyVersion(id: change.version.id)
         return try entry(fileID: fileID)
@@ -225,7 +227,7 @@ public struct VaultStore: Sendable {
 
     /// Takes in a plain file that replaced a link (spec 4.12): re-encrypts its content as an update of the link's file,
     /// then zeroes the plain file and puts the link back.
-    public func reimport(_ url: URL, now: Date = Date()) throws -> FileEntry {
+    public func reimport(_ url: URL, now: Date = Date(), committed: (String) -> Void = { _ in }) throws -> FileEntry {
         let target = url.standardizedFileURL
         let tildePath = paths.tildePath(target)
         guard let link = try database.catalog().activeLink(path: tildePath) else { throw VaultStoreError.notProtected(tildePath) }
@@ -245,7 +247,7 @@ public struct VaultStore: Sendable {
         let plaintext = try readAll(fd: fd, size: Int(info.st_size), path: pathString)
         defer { plaintext.wipe() }
 
-        _ = try plaintext.withUnsafeBytes { try update(fileID: file.id, content: $0, cause: .reimport, now: now) }
+        _ = try plaintext.withUnsafeBytes { try update(fileID: file.id, content: $0, cause: .reimport, now: now, committed: committed) }
         let zeroingFD = try openForZeroing(pathString)
         defer { close(zeroingFD) }
         var writeInfo = stat()

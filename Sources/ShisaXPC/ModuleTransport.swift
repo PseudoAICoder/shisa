@@ -9,10 +9,12 @@ import XPC
 public struct ModuleAnswer: Sendable {
     public let reply: ModuleReply
     public let bytes: SecureBytes?
+    public let generation: UUID?
 
-    public init(reply: ModuleReply, bytes: SecureBytes? = nil) {
+    public init(reply: ModuleReply, bytes: SecureBytes? = nil, generation: UUID? = nil) {
         self.reply = reply
         self.bytes = bytes
+        self.generation = generation
     }
 }
 
@@ -20,7 +22,6 @@ package enum ModuleTransport {
     package static let share = "shisa.fs.share"
     package static let sequence = "shisa.fs.sequence"
     package static let generation = "shisa.fs.generation"
-    package static let revoked = "shisa.fs.revoked"
 
     package static func set(_ data: Data, _ key: String, on message: xpc_object_t) {
         data.withUnsafeBytes { xpc_dictionary_set_data(message, key, $0.baseAddress!, $0.count) }

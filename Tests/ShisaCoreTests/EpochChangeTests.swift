@@ -11,6 +11,15 @@ private final class FaultySecretStore: TestSecretItemStore {
     let inner = InMemorySecretStore()
     let failAdd = Mutex<Set<String>>([])
     let failDelete = Mutex<Bool>(false)
+    let failUpgrade = Mutex(false)
+    private let upgrades = Mutex(0)
+    var upgradeCount: Int { upgrades.withLock { $0 } }
+
+    func upgradeIntegrityKey(matching key: SymmetricKey, service: String) throws {
+        upgrades.withLock { $0 += 1 }
+        if failUpgrade.withLock({ $0 }) { throw SecretItemError.lockedRetryAfterUnlock }
+        #expect(try readIntegrityKey(service: service) == key)
+    }
 
     func read(service: String, account: String) throws -> Data? {
         try inner.read(service: service, account: account)
@@ -267,9 +276,39 @@ private final class EpochRig {
         try rig.expectNewStateOpens()
     }
 
+    @Test func failedDestinationUpgradeKeepsOldItemsAndRetriesWithoutAnotherPrompt() async throws {
+        let rig = try EpochRig()
+        rig.newItems.failUpgrade.withLock { $0 = true }
+        let (startup, _) = rig.startup(SecurityEpochs(current: 2, previous: 1))
+        await #expect(throws: SecretItemError.lockedRetryAfterUnlock) { try await startup.prepare() }
+        #expect(rig.oldItems.upgradeCount == 0)
+        #expect(rig.oldItems.count == 3)
+        #expect(rig.newItems.upgradeCount == 1)
+        try rig.expectNewStateOpens(oldItemsGone: false)
+        rig.newItems.failUpgrade.withLock { $0 = false }
+        try await startup.prepare()
+        #expect(rig.approvals.count == 1)
+        #expect(rig.newItems.upgradeCount == 2)
+        try rig.expectNewStateOpens()
+    }
+
+    @Test func exhaustedContentBudgetStopsBeforeCheckingTheDeviceWrap() throws {
+        let rig = try EpochRig(active: 1, deleted: 0)
+        let id = try #require(rig.activeIDs.first)
+        var document = try #require(rig.originals[id])
+        document.sealed = Data(count: (64 << 20) + 29)
+        let secret = WrongSecret(publicKeys: rig.oldKey.publicKeys)
+        #expect(throws: SecureBytesError.allocationFailed) {
+            try rig.change().check(document, against: document, id: id, new: secret, newPublic: secret.publicKeys)
+        }
+    }
+
     @Test func aDeniedApprovalChangesNothing() async throws {
         let rig = try EpochRig(approval: .denied)
+        try rig.newSecrets.addIntegrityKey(rig.integrityKey)
         await #expect(throws: EpochRefusal.self) { try await rig.change().run() }
+        #expect(rig.oldItems.upgradeCount == 0)
+        #expect(rig.newItems.upgradeCount == 0)
         try rig.expectOldStateOpens()
         #expect(!FileManager.default.fileExists(atPath: rig.copyURL.path(percentEncoded: false)))
         #expect(rig.auditSteps().contains { $0 == ("rewrap", "failed") })
