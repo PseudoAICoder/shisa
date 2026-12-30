@@ -592,3 +592,29 @@ func concurrently<T: Sendable>(_ bodies: [@Sendable () -> T]) async -> [T] {
         #expect(AuditLog.latestLines(at: home.paths.auditLog.appending(path: "missing"), count: 5).isEmpty)
     }
 }
+
+@Test func shutdownRevokesHeldReadsBeforeWaitingForExports() throws {
+    let fixture = try GateFixture(settings: GateSettings(mode: .hold, hold: 5, window: 60))
+    let entry = fixture.entries[1]
+    let bytes = try SecureBytes(count: entry.size)
+    fixture.grants.add(fileID: entry.id, plaintext: bytes, source: .open, expiry: .at(.distantFuture))
+    let handle = try fixture.volume.open(path: fixture.path(entry), flags: O_RDONLY, callerUID: getuid()).get()
+    defer { fixture.volume.release(handle: handle) }
+    #expect(try fixture.readAll(handle: handle, size: entry.size).get().count == entry.size)
+    let revoked = DispatchSemaphore(value: 0)
+    let finished = DispatchSemaphore(value: 0)
+    fixture.grants.observeEnds { _ in revoked.signal() }
+    let gate = fixture.gate
+    try fixture.grants.withPlaintextExport {
+        Thread {
+            gate.shutdown()
+            finished.signal()
+        }.start()
+        try #require(revoked.wait(timeout: .now() + 5) == .success)
+        #expect(bytes.wiped)
+        #expect(throws: Errno.permissionDenied) { try fixture.readAll(handle: handle, size: 1).get() }
+        #expect(finished.wait(timeout: .now()) == .timedOut)
+    }
+    #expect(finished.wait(timeout: .now() + 5) == .success)
+    #expect(gate.shutdown().isEmpty)
+}

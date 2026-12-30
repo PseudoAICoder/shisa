@@ -235,7 +235,8 @@ public final class Gate: Sendable {
     }
 
     /// Wakes every waiting `open` with a refusal, cancels the prompt on screen and drops queued prompts.
-    public func shutdown() {
+    @discardableResult
+    public func shutdown() -> [EndedGrant] {
         let waiters = state.withLock { state -> [Waiter] in
             grants.stopApprovals()
             state.shuttingDown = true
@@ -248,7 +249,7 @@ public final class Gate: Sendable {
         for waiter in waiters {
             waiter.update { $0.result = .shutDown }
         }
-        grants.waitForExports()
+        return grants.endAll(reason: .daemonStop)
     }
 
     private func wait(_ waiter: Waiter, for file: FileRef) -> Authorization {

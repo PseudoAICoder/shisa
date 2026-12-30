@@ -132,13 +132,13 @@ final class FakePeer: ControlPeer {
 
     var sent: [ControlResponse] { responses.withLock { $0 } }
 
-    func waitForResponses(_ count: Int, timeout: TimeInterval = 5) -> Bool {
-        let deadline = Date().addingTimeInterval(timeout)
-        while Date() < deadline {
-            if sent.count >= count { return true }
-            usleep(5_000)
+    func waitForResponses(_ count: Int, timeout: Duration = .seconds(5)) async -> Bool {
+        let deadline = ContinuousClock.now + timeout
+        while sent.count < count {
+            guard ContinuousClock.now < deadline, !Task.isCancelled else { return false }
+            try? await Task.sleep(for: .milliseconds(5))
         }
-        return sent.count >= count
+        return true
     }
 }
 

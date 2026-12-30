@@ -283,7 +283,7 @@ import Testing
         let peer = FakePeer(disconnected: staged)
         let handler = rig.handler
         Thread { handler.handle(.unprotect(selection: FileSelection(all: true)), peer: peer) }.start()
-        #expect(peer.waitForResponses(1))
+        #expect(await peer.waitForResponses(1))
         #expect(isErrorCode(peer.sent.last ?? .ok, .denied))
         #expect(rig.unlocker.unwrappedIDs.withLock { $0 } == [entry.id])
         #expect(!staged())
@@ -298,7 +298,7 @@ import Testing
         rig.unlocker.afterUnwrap.withLock { $0 = { _ in peer.close() } }
         let handler = rig.handler
         Thread { handler.handle(.unprotect(selection: FileSelection(all: true)), peer: peer) }.start()
-        #expect(peer.waitForResponses(1))
+        #expect(await peer.waitForResponses(1))
         #expect(isErrorCode(peer.sent.last ?? .ok, .denied))
         #expect(isSymlink(rig.linkPath(entry)))
         #expect(rig.storedFile(entry)?.state == .active)
@@ -433,7 +433,7 @@ import Testing
             finished.withLock { $0 = true }
         }
         thread.start()
-        #expect(peer.waitForResponses(1))
+        #expect(await peer.waitForResponses(1))
         guard case .granted(let infos)? = peer.sent.first else {
             Issue.record("expected grants, got \(peer.sent)")
             return
@@ -477,9 +477,9 @@ import Testing
             )
         }
         thread.start()
-        #expect(peer.waitForResponses(1))
+        #expect(await peer.waitForResponses(1))
         #expect(await rig.call(.lock) == .ok)
-        #expect(peer.waitForResponses(2))
+        #expect(await peer.waitForResponses(2))
         #expect(peer.sent.last == .leaseEnded(reason: .lock))
     }
 
@@ -494,10 +494,10 @@ import Testing
             )
         }
         thread.start()
-        #expect(peer.waitForResponses(1))
+        #expect(await peer.waitForResponses(1))
         #expect(rig.lastRequest?.reason == .run(commandLine: ["x"], endOnLock: true))
         SessionEventHandler(grants: rig.grants, audit: nil) { _ in nil }.handle(event)
-        #expect(peer.waitForResponses(2))
+        #expect(await peer.waitForResponses(2))
         #expect(peer.sent.last == .leaseEnded(reason: try #require(GrantEndReason(rawValue: event.rawValue))))
         #expect(waitUntil {
             AuditLog.entries(at: rig.paths.auditLog).contains { $0["event"] == .string("lease_end") && $0["reason"] == .string(event.rawValue) }

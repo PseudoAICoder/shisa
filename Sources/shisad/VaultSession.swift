@@ -56,6 +56,7 @@ final class VaultSession: Sendable {
     let moduleChannel: ModuleChannel
     let supervisor: MountSupervisor
     let end: ServeEnd
+    private let stopped = Mutex(false)
 
     init(_ context: DaemonContext, module: FSKitModule) throws {
         self.context = context
@@ -157,6 +158,7 @@ final class VaultSession: Sendable {
     }
 
     func serve(opened reason: VaultOpenReason) -> ServeResult {
+        defer { beginShutdown() }
         for handled in [SIGHUP, SIGTERM, SIGINT] { signal(handled, SIG_IGN) }
         let queue = DispatchQueue(label: "shisad.control")
         var sources: [any DispatchSourceProtocol] = []
@@ -247,11 +249,12 @@ final class VaultSession: Sendable {
     }
 
     func beginShutdown() {
-        gate.shutdown()
-        for ended in grants.endAll(reason: .daemonStop) {
-            recordEnd(ended)
+        stopped.withLock { stopped in
+            guard !stopped else { return }
+            gate.shutdown().forEach(recordEnd)
+            controlHandler.backups.stop()
+            stopped = true
         }
-        controlHandler.backups.stop()
     }
 
     func recordEnd(_ ended: EndedGrant) {
