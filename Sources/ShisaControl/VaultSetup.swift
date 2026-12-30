@@ -341,7 +341,9 @@ package struct UnavailableHandler: ControlRequestHandling {
     package init(closedBy check: RuntimeCheck, checks: [CheckResult] = []) {
         self.checks = checks
         vault = .closed(check)
-        nativeCheck = check
+        var evidence = check
+        evidence.detail = ShellText.printable(check.detail)
+        nativeCheck = evidence
     }
 
     private var report: StatusReport {

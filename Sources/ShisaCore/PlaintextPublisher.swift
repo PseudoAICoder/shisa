@@ -78,8 +78,26 @@ package struct PlaintextPublisher {
         return try body(folder)
     }
 
+    private struct VolumeInfo {
+        var length: UInt32 = 0
+        var attributes = vol_capabilities_attr_t()
+    }
+
     package func validate() throws {
-        try withFolder { _ in }
+        try withFolder { folder in
+            var request = attrlist()
+            request.bitmapcount = UInt16(ATTR_BIT_MAP_COUNT)
+            request.volattr = UInt32(ATTR_VOL_INFO) | UInt32(ATTR_VOL_CAPABILITIES)
+            var info = VolumeInfo()
+            guard fgetattrlist(folder, &request, &info, MemoryLayout<VolumeInfo>.size, 0) == 0 else {
+                throw FileIOError.posix(operation: "fgetattrlist", path: directory, errno: errno)
+            }
+            let required = UInt32(link == nil ? VOL_CAP_INT_RENAME_EXCL : VOL_CAP_INT_RENAME_SWAP)
+            guard info.length == MemoryLayout<VolumeInfo>.size,
+                  info.attributes.valid.1 & info.attributes.capabilities.1 & required == required else {
+                throw FileIOError.posix(operation: "renameatx_np", path: path, errno: ENOTSUP)
+            }
+        }
     }
 
     package enum Outcome {
