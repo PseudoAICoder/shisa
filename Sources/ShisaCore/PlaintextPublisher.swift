@@ -154,13 +154,16 @@ package struct PlaintextPublisher {
         guard renameatx_np(stage.work, "plain", stage.folder, name, flags) == 0 else {
             throw FileIOError.posix(operation: "renameatx_np", path: path, errno: errno)
         }
-        guard link != nil else { return }
         do {
-            try verifyEntry(in: stage.work, named: "plain")
+            if link != nil { try verifyEntry(in: stage.work, named: "plain") }
+            try stage.validate()
+            try verifyParent()
+            guard plain.matches(stage.folder, name) else { throw VaultStoreError.fileChanged(path) }
         } catch {
-            guard plain.matches(stage.folder, name),
-                  renameatx_np(stage.work, "plain", stage.folder, name, UInt32(RENAME_SWAP)) == 0,
-                  plain.matches(stage.work, "plain") else { throw SavedItem(path: stage.path + "/plain") }
+            let restored = plain.matches(stage.folder, name)
+                && renameatx_np(stage.folder, name, stage.work, "plain", flags) == 0
+                && plain.matches(stage.work, "plain")
+            if !restored, link != nil { throw SavedItem(path: stage.path + "/plain") }
             throw error
         }
     }
