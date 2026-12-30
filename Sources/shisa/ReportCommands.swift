@@ -8,7 +8,7 @@ struct ListCommand: VaultCommand {
     static let doc = CommandDoc(
         details: [
             "STATE is `locked`, `readable until HH:MM:SS` while an approval is live, or `deleted`. Use the ID column with undelete and purge.",
-            "GROUPS lists the groups of each file, joined with commas. A group that is marked to unlock together ends in `*`: opening one of its files also unlocks the other files of the group (see `shisa groups`).",
+            "GROUPS separates the names of the groups with commas. A group name that contains a comma or an asterisk appears in quotes. An asterisk after a name means that opening one file also unlocks the other files of the group (see `shisa groups`).",
             "Below the files, list shows the watched folders with their groups and the day they were added. A folder that is missing on disk is marked MISSING.",
         ],
         changes: "nothing. It only reads.",

@@ -34,7 +34,7 @@ public struct ApprovalPresentation: Sendable {
         let files = Self.section("Files", request.files.map(\.path))
         let requestedFiles = Self.section("Requested files", request.files.map(\.path))
         let companions = Self.section("Also unlocked", request.companions.files.map(\.path))
-            + Self.section("Groups that unlock these files", request.companions.groups)
+            + Self.groups(request.companions.groups, title: "Groups that unlock these files")
         let fileCount = request.files.count == 1 ? "this file" : PromptText.count(request.files.count, "file")
         let accessCount = PromptText.count(request.allFiles.count, "file")
         let accessSubject = request.allFiles.count == 1 ? "the file" : "the files"
@@ -185,7 +185,7 @@ public struct ApprovalPresentation: Sendable {
         rows.isEmpty ? [] : [Section(title: title, rows: rows.map(PromptText.clean))]
     }
 
-    private static func groups(_ groups: [String]) -> [Section] {
-        section("Groups", GroupName.normalized(groups))
+    private static func groups(_ groups: [String], title: String = "Groups") -> [Section] {
+        section(title, GroupName.normalized(groups).map(GroupName.display))
     }
 }

@@ -20,6 +20,9 @@ import Testing
             return
         }
         #expect(report.files.count == 1)
+        #expect(rig.auditEvents("backup_enabled").count == 1)
+        #expect(rig.auditEvents("backup_saved").count == 1)
+        #expect(rig.auditEvents("backup_saved").first?["source"] == .string("enable"))
         rig.unlocker.set(.refuse(.denied))
         guard case .backup(let duplicate) = await rig.call(.backup(.now)), duplicate.skipped,
               case .error(.denied, _, _) = await rig.call(.backup(.configure(policy: .init(retentionCount: 1)))),
@@ -29,5 +32,9 @@ import Testing
             return
         }
         #expect(history.files.count == 1)
+        #expect(rig.auditEvents("backup_skipped").map { $0["source"] } == [.string("manual")])
+        #expect(rig.auditEvents("backup_configured").isEmpty)
+        #expect(rig.auditEvents("backup_disabled").isEmpty)
+        #expect(rig.auditEvents("backup_failed").isEmpty)
     }
 }

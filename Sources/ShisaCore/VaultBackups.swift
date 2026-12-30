@@ -147,7 +147,7 @@ private struct BackupSettings: Codable {
         }
     }
 
-    mutating func rotate() throws {
+    mutating func rotate(removed: (String) -> Void) throws {
         let present = try existingCopies()
         let keep = schedule.retentionCount
         guard present.count > keep else {
@@ -161,7 +161,11 @@ private struct BackupSettings: Codable {
                 if retained.count < keep {
                     retained.append(copy)
                 } else {
-                    guard unlinkat(folder, copy.name, 0) == 0 || errno == ENOENT else { throw BackupFailure.retention }
+                    if unlinkat(folder, copy.name, 0) == 0 {
+                        removed(copy.name)
+                    } else if errno != ENOENT {
+                        throw BackupFailure.retention
+                    }
                 }
             }
             return retained
@@ -175,13 +179,19 @@ package final class VaultBackups: Sendable {
         var stopped = false
     }
 
+    private enum Source: String {
+        case enable, configure, disable, manual, scheduled
+    }
+
+    private let audit: AuditLog
     private let state = Mutex(State())
     private let database: VaultDatabase
     private let paths: VaultPaths
     private var pendingURL: URL { paths.supportDirectory.appending(path: "backups.pending") }
     private var settingsURL: URL { paths.supportDirectory.appending(path: "backups.json") }
 
-    package init(database: VaultDatabase, paths: VaultPaths) {
+    package init(database: VaultDatabase, paths: VaultPaths, audit: AuditLog) {
+        self.audit = audit
         self.database = database
         self.paths = paths
     }
@@ -204,13 +214,15 @@ package final class VaultBackups: Sendable {
             do {
                 guard var settings = try load(), settings.enabled != false else { return true }
                 if settings.due(at: now) {
-                    (settings, _) = try save(settings, now: now, scheduled: true)
+                    (settings, _) = try save(settings, now: now, source: .scheduled)
                 } else if settings.copies.count <= settings.schedule.retentionCount {
                     return true
                 }
-                state.failure = cleanup(&settings)
+                state.failure = cleanup(&settings, source: .scheduled, previousFailure: state.failure)
             } catch {
-                state.failure = (error as? BackupFailure ?? .save).rawValue
+                let failure = (error as? BackupFailure ?? .save).rawValue
+                if state.failure != failure { recordFailure(failure, source: .scheduled) }
+                state.failure = failure
             }
             return true
         }
@@ -218,55 +230,75 @@ package final class VaultBackups: Sendable {
 
     package func perform(_ action: BackupAction) throws -> BackupReport {
         try state.withLock { state in
-            guard !state.stopped else { throw BackupFailure.disabled }
-            var settings: BackupSettings
-            var skipped = false
+            let source: Source?
             switch action {
-            case .disable:
-                if var current = try settingsForSetup() {
-                    current.enabled = false
-                    try store(current)
-                } else {
-                    try removeSettingsFile(settingsURL)
-                }
-                state.failure = nil
-                return BackupReport()
-            case .enable(let destination, let verification, let policy):
-                guard policy.isValid else { throw BackupFailure.policy }
-                if let verification, verification != database.recipients.recovery { throw BackupFailure.mismatch }
-                var next = try BackupSettings(destination: destination, paths: paths)
-                next.history = try settingsForSetup()?.history
-                next.policy = policy
-                (settings, skipped) = try save(next, now: Date(), scheduled: true)
-                state.failure = nil
-            case .configure(let policy):
-                guard policy.isValid else { throw BackupFailure.policy }
-                guard var current = try load(), current.enabled != false else { throw BackupFailure.disabled }
-                current.policy = policy
-                try store(current)
-                settings = current
-                state.failure = nil
-            case .now:
-                guard let current = try load(), current.enabled != false else { throw BackupFailure.disabled }
-                (settings, skipped) = try save(current, now: Date(), scheduled: false)
-                state.failure = nil
-            case .status, .list:
-                do {
-                    guard let current = try load(), current.enabled != false else { return BackupReport() }
-                    settings = current
-                } catch BackupFailure.settings {
-                    return BackupReport(failure: BackupFailure.settings.rawValue)
-                }
+            case .enable: source = .enable
+            case .configure: source = .configure
+            case .disable: source = .disable
+            case .now: source = .manual
+            case .status, .list: source = nil
             }
-            if action != .status && action != .list {
-                state.failure = cleanup(&settings)
+            do {
+                return try perform(action, state: &state, source: source)
+            } catch {
+                if let source { recordFailure((error as? BackupFailure ?? .save).rawValue, source: source) }
+                throw error
             }
-            let files = try? settings.existingCopies().map { URL(filePath: settings.destination).appending(path: $0.name).path }
-            return BackupReport(destination: settings.destination,
-                                files: action == .list ? (files ?? []) : Array((files ?? []).prefix(1)),
-                                failure: files == nil ? BackupFailure.folder.rawValue : state.failure,
-                                policy: settings.schedule, skipped: skipped)
         }
+    }
+
+    private func perform(_ action: BackupAction, state: inout State, source: Source?) throws -> BackupReport {
+        guard !state.stopped else { throw BackupFailure.disabled }
+        var settings: BackupSettings
+        var skipped = false
+        switch action {
+        case .disable:
+            if var current = try settingsForSetup() {
+                current.enabled = false
+                try store(current)
+            } else {
+                try removeSettingsFile(settingsURL)
+            }
+            state.failure = nil
+            audit.record(.backupDisabled)
+            return BackupReport()
+        case .enable(let destination, let verification, let policy):
+            guard policy.isValid else { throw BackupFailure.policy }
+            if let verification, verification != database.recipients.recovery { throw BackupFailure.mismatch }
+            var next = try BackupSettings(destination: destination, paths: paths)
+            next.history = try settingsForSetup()?.history
+            next.policy = policy
+            (settings, skipped) = try save(next, now: Date(), source: .enable)
+            recordPolicy(.backupEnabled, settings)
+            state.failure = nil
+        case .configure(let policy):
+            guard policy.isValid else { throw BackupFailure.policy }
+            guard var current = try load(), current.enabled != false else { throw BackupFailure.disabled }
+            current.policy = policy
+            try store(current)
+            settings = current
+            recordPolicy(.backupConfigured, settings)
+            state.failure = nil
+        case .now:
+            guard let current = try load(), current.enabled != false else { throw BackupFailure.disabled }
+            (settings, skipped) = try save(current, now: Date(), source: .manual)
+            state.failure = nil
+        case .status, .list:
+            do {
+                guard let current = try load(), current.enabled != false else { return BackupReport() }
+                settings = current
+            } catch BackupFailure.settings {
+                return BackupReport(failure: BackupFailure.settings.rawValue)
+            }
+        }
+        if let source {
+            state.failure = cleanup(&settings, source: source)
+        }
+        let files = try? settings.existingCopies().map { URL(filePath: settings.destination).appending(path: $0.name).path }
+        return BackupReport(destination: settings.destination,
+                            files: action == .list ? (files ?? []) : Array((files ?? []).prefix(1)),
+                            failure: files == nil ? BackupFailure.folder.rawValue : state.failure,
+                            policy: settings.schedule, skipped: skipped)
     }
 
     private struct SignedSettings: Codable {
@@ -274,14 +306,31 @@ package final class VaultBackups: Sendable {
         let mac: Data
     }
 
-    private func cleanup(_ settings: inout BackupSettings) -> String? {
+    private func recordPolicy(_ event: AuditEvent, _ settings: BackupSettings) {
+        audit.record(event, file: paths.tildePath(URL(filePath: settings.destination)), [
+            "interval_hours": .number(Double(settings.schedule.intervalHours)),
+            "retention_count": .number(Double(settings.schedule.retentionCount)),
+        ])
+    }
+
+    private func recordFailure(_ reason: String, source: Source) {
+        audit.record(.backupFailed, ["source": .string(source.rawValue), "reason": .string(reason)])
+    }
+
+    private func cleanup(_ settings: inout BackupSettings, source: Source, previousFailure: String? = nil) -> String? {
         guard settings.copies.count > settings.schedule.retentionCount else { return nil }
         do {
-            try settings.rotate()
+            let folder = URL(filePath: settings.destination)
+            try settings.rotate { name in
+                audit.record(.backupRemoved, file: paths.tildePath(folder.appending(path: name)),
+                             ["source": .string(source.rawValue), "reason": .string("retention")])
+            }
             try store(settings)
             return nil
         } catch {
-            return BackupFailure.retention.rawValue
+            let failure = BackupFailure.retention.rawValue
+            if previousFailure != failure { recordFailure(failure, source: source) }
+            return failure
         }
     }
 
@@ -331,14 +380,16 @@ package final class VaultBackups: Sendable {
         }
     }
 
-    private func save(_ settings: BackupSettings, now: Date, scheduled: Bool) throws -> (BackupSettings, Bool) {
+    private func save(_ settings: BackupSettings, now: Date, source: Source) throws -> (BackupSettings, Bool) {
         var settings = settings
         settings.copies = try settings.existingCopies()
         let version = try VaultDatabase.backupVersion(of: database.connection)
         if let latest = settings.copies.first, latest.version == version,
            try settings.withFolder({ try latest.matches(in: $0) }) {
-            if scheduled { settings.lastCheck = now }
+            if source != .manual { settings.lastCheck = now }
             try store(settings)
+            audit.record(.backupSkipped, file: paths.tildePath(URL(filePath: settings.destination).appending(path: latest.name)),
+                         ["source": .string(source.rawValue), "reason": .string("unchanged")])
             return (settings, true)
         }
         let destination = URL(filePath: settings.destination)
@@ -363,6 +414,10 @@ package final class VaultBackups: Sendable {
             try store(settings, pending: true)
         }
         try commitPending()
+        if let latest = settings.copies.first {
+            audit.record(.backupSaved, file: paths.tildePath(destination.appending(path: latest.name)),
+                         ["source": .string(source.rawValue), "size": .number(Double(archive.count))])
+        }
         return (settings, false)
     }
 

@@ -53,6 +53,10 @@ public struct ActivityRow: Equatable, Identifiable, Sendable {
         case .groupAdd: "person.badge.plus"
         case .groupRemove: "person.badge.minus"
         case .groupSet: "slider.horizontal.3"
+        case .backupEnabled, .backupConfigured, .backupDisabled: "gearshape"
+        case .backupSaved, .backupSkipped: "clock.arrow.circlepath"
+        case .backupRemoved: "trash"
+        case .backupFailed: "exclamationmark.triangle"
         case .initialize: "lock.shield.fill"
         }
     }

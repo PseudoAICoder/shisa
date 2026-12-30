@@ -254,9 +254,8 @@ public final class VaultDatabase: Sendable {
         return verified(try connection.query(sql, owner.map { [.text($0)] } ?? []), as: Row.self)
     }
 
-    private func groupRows(_ connection: SQLiteConnection, name: String? = nil) throws -> [GroupRow] {
-        let sql = "SELECT \(GroupRow.columnList), mac FROM groups" + (name == nil ? " ORDER BY name" : " WHERE name = ?")
-        return verified(try connection.query(sql, name.map { [.text($0)] } ?? []), as: GroupRow.self)
+    private func groupRows(_ connection: SQLiteConnection) throws -> [GroupRow] {
+        try verified(connection.query("SELECT \(GroupRow.columnList), mac FROM groups ORDER BY name"), as: GroupRow.self)
     }
 
     private func linkRows(_ connection: SQLiteConnection, id: String? = nil) throws -> [LinkRow] {
@@ -543,7 +542,12 @@ public final class VaultDatabase: Sendable {
     public func removeFiles(_ fileIDs: [String], fromGroup group: String) throws -> [String] {
         try write { connection in
             try Set(fileIDs).sorted().filter { fileID in
-                try connection.run("DELETE FROM file_groups WHERE file_id = ? AND grp = ?", [.text(fileID), .text(group)]) > 0
+                let rows = try connection.query("SELECT grp FROM file_groups WHERE file_id = ?", [.text(fileID)])
+                let names = Self.groupSpellings(in: rows, matching: group)
+                for name in names {
+                    try connection.run("DELETE FROM file_groups WHERE file_id = ? AND grp = ?", [.text(fileID), .text(name)])
+                }
+                return !names.isEmpty
             }
         }
     }
@@ -553,11 +557,15 @@ public final class VaultDatabase: Sendable {
     @discardableResult
     public func setUnlockTogether(_ unlockTogether: Bool, group: String, now: Date = Date()) throws -> VaultGroup {
         try write { connection in
-            if let current = try groupRows(connection, name: group).first?.record, current.unlockTogether == unlockTogether {
+            let current = try groupRows(connection).first { $0.record.name == group }?.record
+            if let current, current.unlockTogether == unlockTogether {
                 return current
             }
-            let record = VaultGroup(name: group, unlockTogether: unlockTogether, changed: now)
-            try connection.run("DELETE FROM groups WHERE name = ?", [.text(group)])
+            let record = VaultGroup(name: current?.name ?? group, unlockTogether: unlockTogether, changed: now)
+            let rows = try connection.query("SELECT name FROM groups")
+            for name in Self.groupSpellings(in: rows, matching: group) {
+                try connection.run("DELETE FROM groups WHERE name = ?", [.text(name)])
+            }
             try Self.insert(GroupRow(record: record), into: connection, key: key)
             return record
         }
@@ -565,17 +573,23 @@ public final class VaultDatabase: Sendable {
 
     public func deleteGroup(_ group: String) throws {
         try write { connection in
-            let names = try connection.query("""
+            let rows = try connection.query("""
                 SELECT grp FROM file_groups
                 UNION SELECT grp FROM folder_groups
                 UNION SELECT name FROM groups
                 """)
-            for row in names {
-                guard case .text(let name) = row[0], name == group else { continue }
+            for name in Self.groupSpellings(in: rows, matching: group) {
                 try connection.run("DELETE FROM file_groups WHERE grp = ?", [.text(name)])
                 try connection.run("DELETE FROM folder_groups WHERE grp = ?", [.text(name)])
                 try connection.run("DELETE FROM groups WHERE name = ?", [.text(name)])
             }
+        }
+    }
+
+    private static func groupSpellings(in rows: [[SQLiteValue]], matching group: String) -> [String] {
+        rows.compactMap { row in
+            guard case .text(let name) = row[0], name == group else { return nil }
+            return name
         }
     }
 

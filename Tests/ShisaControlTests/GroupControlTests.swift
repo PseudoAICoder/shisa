@@ -329,7 +329,7 @@ extension ControlRig {
         #expect(rig.storedFile(a)?.state == .deleted)
     }
 
-    @Test(arguments: ["", "a,b", "tab\there", String(repeating: "x", count: 65)])
+    @Test(arguments: ["", "a\u{0}b"])
     func badGroupNamesAreUsageErrors(_ name: String) async throws {
         let rig = try ControlRig()
         let a = try await rig.setUpProtected("a", sampleContent(5))

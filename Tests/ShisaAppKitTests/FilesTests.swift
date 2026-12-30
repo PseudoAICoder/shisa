@@ -77,14 +77,14 @@ import Testing
         #expect(try item(.purgeFile, row("file:g")).isEnabled)
     }
 
-    @Test func aFileInNoGroupCannotLeaveOne() throws {
-        #expect(try !item(.removeFromGroup, row("file:n")).isEnabled)
-        #expect(try item(.removeFromGroup, row("file:a")).isEnabled)
+    @Test func groupEditorWorksWithOrWithoutMembership() throws {
+        #expect(try item(.editGroups, row("file:n")).isEnabled)
+        #expect(try item(.editGroups, row("file:a")).isEnabled)
     }
 
     @Test func theMenusHaveTheItemsOfTheSpec() throws {
         func actions(_ id: String) throws -> [AppAction] { RowMenu.sections(try row(id)).flatMap { $0 }.map(\.action) }
-        #expect(try actions("file:n") == [.approveFile, .replaceContent, .addToGroup, .removeFromGroup, .unprotectFile, .deleteFile, .revealInFinder, .copyCLICommand])
+        #expect(try actions("file:n") == [.approveFile, .replaceContent, .editGroups, .unprotectFile, .deleteFile, .revealInFinder, .copyCLICommand])
         #expect(try actions("file:d") == [.restoreFile, .purgeFile, .purgeOldVersions, .copyCLICommand])
         #expect(try actions("folder:f") == [.unprotectFolder, .revealInFinder, .copyCLICommand])
     }
@@ -184,6 +184,11 @@ import Testing
         #expect(files.dialog == nil)
     }
 
+    @Test func protectionPreservesTheGroupName() async {
+        await files.protect(path: "~/keys", isFolder: true, group: " aws ")
+        #expect(fixture.daemon.changes == [.protectFolder(path: text("~/keys"), groups: [" aws "])])
+    }
+
     @Test func revealUsesTheLinkOfTheFile() async throws {
         try await choose(.revealInFinder, "file:n")
         #expect(fixture.platform.revealed == [fixture.core.model.client.url("~/.netrc")])
@@ -194,7 +199,7 @@ import Testing
         await files.setUnlockTogether("aws", true)
         await files.removeFromGroup("aws", path: "~/keys/a")
         await files.deleteGroup("aws")
-        #expect(fixture.daemon.changes == [.groupAdd(group: "new", paths: [text("~/.netrc")]), .groupSet(group: "aws", unlockTogether: true),
+        #expect(fixture.daemon.changes == [.groupAdd(group: " new ", paths: [text("~/.netrc")]), .groupSet(group: "aws", unlockTogether: true),
                                            .groupRemove(group: "aws", paths: [text("~/keys/a")]), .groupDelete(group: "aws")])
         #expect(fixture.core.actions.outcome?.lines == ["not approved"])
         #expect(fixture.core.actions.outcome?.failed == true)
@@ -205,7 +210,7 @@ import Testing
         #expect(files.candidates(for: "aws") == ["~/.netrc"])
         #expect(files.candidates(for: nil) == ["~/.netrc", "~/keys/a"])
         #expect(files.members(of: "aws").map(\.entry.file.id) == ["a"])
-        #expect(FilesModel.groupError("a,b") != nil && FilesModel.groupError("") != nil && FilesModel.groupError("aws") == nil)
+        #expect(FilesModel.groupError("a\0b") != nil && FilesModel.groupError("") != nil && FilesModel.groupError("a,b") == nil)
     }
 
     @Test func groupSearchKeepsEveryMemberWhenTheNameOrAPathMatches() async {

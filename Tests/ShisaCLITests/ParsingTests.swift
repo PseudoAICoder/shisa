@@ -28,10 +28,10 @@ import Testing
     }
 
     @Test func protectRefusesABadGroupName() {
-        for name in ["", "a,b", "tab\there", String(repeating: "x", count: 65)] {
+        for name in ["", "a\u{0}b"] {
             #expect(throws: (any Error).self) { try Shisa.parseAsRoot(["protect", "x", "-g", name]) }
         }
-        #expect(throws: (any Error).self) { try Shisa.parseAsRoot(["protect", "x", "-g", "ok", "-g", "a,b"]) }
+        #expect(throws: (any Error).self) { try Shisa.parseAsRoot(["protect", "x", "-g", "ok", "-g", ""]) }
     }
 
     @Test func groupSubcommandsParse() throws {
@@ -48,10 +48,18 @@ import Testing
     }
 
     @Test func groupSubcommandsRefuseMissingOrBadInput() {
-        for arguments in [["groups", "add", "aws"], ["groups", "remove", "aws"], ["groups", "set", "aws"], ["groups", "add", "a,b", "~/x"],
-                          ["groups", "set", "", "--unlock-together"], ["groups", "remove", "x\u{7}", "~/x"]] {
+        for arguments in [["groups", "add", "aws"], ["groups", "remove", "aws"], ["groups", "set", "aws"], ["groups", "add", "", "~/x"],
+                          ["groups", "set", "", "--unlock-together"], ["groups", "remove", "x\u{0}", "~/x"]] {
             #expect(throws: (any Error).self) { try Shisa.parseAsRoot(arguments) }
         }
+    }
+
+    @Test func groupArgumentsPreservePunctuationAndWhitespace() throws {
+        let name = "- 中文,测试\n🧑‍💻 "
+        let add = try #require(Shisa.parseAsRoot(["groups", "add", "--", name, "~/x"]) as? GroupAddCommand)
+        #expect(add.group == name)
+        let protect = try #require(Shisa.parseAsRoot(["protect", "x", "--group=\(name)"]) as? ProtectCommand)
+        #expect(protect.group == [name])
     }
 
     @Test func runSplitsOptionsFromTheCommandAtTheTerminator() throws {

@@ -36,6 +36,18 @@ import Testing
         #expect(GroupText.listLines([]).first?.hasPrefix("No groups.") == true)
     }
 
+    @Test func specialNamesStayDistinctAndOnOneLine() throws {
+        let group = "中文,测试*\n"
+        let formatted = #""中文,测试*\u{a}""#
+        #expect(GroupText.names([group, "-"], marked: [group]) == formatted + #"*,"-""#)
+        let info = GroupInfo(name: group, unlockTogether: true, files: 1)
+        #expect(GroupText.listLines([info])[1].hasPrefix(formatted))
+        let json = Data(#"{"ts":"2026-12-05T10:31:00.123Z","event":"group_add","group":"中文,测试*\n"}"#.utf8)
+        let entry = AuditEntry(line: json)
+        #expect(entry.groups == [group])
+        #expect(entry.details == "group=" + formatted)
+    }
+
     @Test func statusNamesTheGroupsThatUnlockTogether() {
         let report = StatusReport(mounted: true, gateMode: .hold, grants: [], problems: [], groups: Self.groups)
         let lines = StatusReportText.lines(report: report, items: [])

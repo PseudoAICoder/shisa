@@ -12,15 +12,14 @@ public enum FilesDialog: Equatable, Identifiable, Sendable {
         public var name: String {
             switch self {
             case .file(let path): path
-            case .group(let name): "the group \(name)"
+            case .group(let name): "the group \(GroupName.display(name))"
             }
         }
     }
 
     case protect(path: String, isFolder: Bool)
     case approve(Target)
-    case addToGroup(path: String)
-    case removeFromGroup(path: String, groups: [String])
+    case editGroups([FileRow])
     /// Puts files in a group: a new one when the name is nil.
     case fillGroup(String?)
 
@@ -82,6 +81,7 @@ public final class FilesModel {
     public func choose(_ item: RowMenuItem, _ row: FileRow) async {
         guard item.isEnabled else { return }
         switch (item.action, row.kind) {
+        case (.editGroups, _): editGroups([row])
         case (.unprotectFolder, _):
             if let folder = item.folder { await unprotectFolder(folder) }
         case (.purgeFile, .deleted(let file)): await askToPurge(file.entry.file.id)
@@ -90,16 +90,14 @@ public final class FilesModel {
         case (.restoreFile, .deleted(let file)): await run(.restoreFile, "Restore") { try $0.undelete(.id(file.entry.file.id)).lines }
         case (.deleteFile, .file(let file)): await run(.deleteFile, "Delete") { try $0.delete(.id(file.entry.file.id)).lines }
         case (_, _):
-            if let path = row.path { await choose(item.action, path, groups: row.groups) }
+            if let path = row.path { await choose(item.action, path) }
         }
     }
 
-    private func choose(_ action: AppAction, _ path: String, groups: [String]) async {
+    private func choose(_ action: AppAction, _ path: String) async {
         switch action {
         case .approveFile: dialog = .approve(.file(path: path))
         case .replaceContent: await replaceContent(path)
-        case .addToGroup: dialog = .addToGroup(path: path)
-        case .removeFromGroup: dialog = .removeFromGroup(path: path, groups: groups)
         case .unprotectFile: await run(.unprotectFile, "Remove Protection") { try $0.unprotect([$0.url(path)]).lines }
         case .revealInFinder: platform.reveal(client.url(path))
         default: break
@@ -129,7 +127,7 @@ public final class FilesModel {
 
     public func protect(path: String, isFolder: Bool, group: String) async {
         dialog = nil
-        let groups = Self.name(group).map { [$0] } ?? []
+        let groups = group.isEmpty ? [] : [group]
         if isFolder {
             await run(.protectFolder, "Protect \(path)") { try $0.protectFolder($0.url(path), groups: groups).lines }
         } else {
@@ -145,7 +143,7 @@ public final class FilesModel {
         case .file(let path):
             await run(.approveFile, "Approve \(path)") { try $0.approve(VaultClient.selection([$0.url(path)]), seconds: DurationParser.seconds(time)).lines }
         case .group(let name):
-            await run(.approveGroup, "Approve the group \(name)") { try $0.approve(VaultClient.selection(groups: [name]), seconds: DurationParser.seconds(time)).lines }
+            await run(.approveGroup, "Approve the group \(GroupName.display(name))") { try $0.approve(VaultClient.selection(groups: [name]), seconds: DurationParser.seconds(time)).lines }
         }
     }
 
@@ -190,38 +188,70 @@ public final class FilesModel {
         }
     }
 
+    public func editGroups(_ rows: [FileRow]) {
+        let eligible = rows.filter { row in
+            guard case .file = row.kind else { return false }
+            return row.path != nil
+        }
+        guard !eligible.isEmpty, eligible.count == rows.count else { return }
+        dialog = .editGroups(eligible)
+    }
+
+    func saveGroups(_ draft: GroupMembershipDraft) async {
+        guard !actions.isBusy else { return }
+        dialog = nil
+        let changes = draft.changes
+        guard !changes.isEmpty else { return }
+        await run(.editGroups, "Save Groups") { client in
+            var lines: [String] = []
+            for change in changes {
+                do {
+                    let urls = change.paths.map(client.url)
+                    let result = switch change.kind {
+                    case .add: try client.addToGroup(change.group, urls)
+                    case .remove: try client.removeFromGroup(change.group, urls)
+                    }
+                    lines.append(contentsOf: result.lines)
+                } catch {
+                    let action = switch change.kind {
+                    case .add: "add files to"
+                    case .remove: "remove files from"
+                    }
+                    let group = GroupName.display(change.group)
+                    throw GroupMembershipSaveError(lines: lines + ["Could not \(action) the group \(group).", ActionRunner.message(error)])
+                }
+            }
+            return lines
+        }
+    }
+
     public func addToGroup(_ group: String, paths: [String]) async {
         dialog = nil
-        guard let group = Self.name(group), !paths.isEmpty else { return }
-        await run(.addToGroup, "Add to the group \(group)") { client in try client.addToGroup(group, paths.map(client.url)).lines }
+        guard GroupName.isValid(group), !paths.isEmpty else { return }
+        await run(.addToGroup, "Add to the group \(GroupName.display(group))") { client in try client.addToGroup(group, paths.map(client.url)).lines }
     }
 
     public func removeFromGroup(_ group: String, path: String) async {
         dialog = nil
-        await run(.removeFromGroup, "Remove from the group \(group)") { try $0.removeFromGroup(group, [$0.url(path)]).lines }
+        await run(.removeFromGroup, "Remove from the group \(GroupName.display(group))") { try $0.removeFromGroup(group, [$0.url(path)]).lines }
     }
 
     public func deleteGroup(_ group: String) async {
-        await run(.deleteGroup, "Delete the group \(group)") { try $0.deleteGroup(group).lines }
+        await run(.deleteGroup, "Delete the group \(GroupName.display(group))") { try $0.deleteGroup(group).lines }
     }
 
     public func setUnlockTogether(_ group: String, _ together: Bool) async {
-        await run(together ? .unlockGroupTogether : .unlockGroupSeparately, "Change the group \(group)") { try $0.setGroup(group, unlockTogether: together).lines }
+        await run(together ? .unlockGroupTogether : .unlockGroupSeparately, "Change the group \(GroupName.display(group))") { try $0.setGroup(group, unlockTogether: together).lines }
     }
 
     /// Why `name` cannot name a group, or nil when it can.
     public static func groupError(_ name: String) -> String? {
         do {
-            try GroupName.validate(name.trimmingCharacters(in: .whitespaces))
+            try GroupName.validate(name)
             return nil
         } catch {
             return String(describing: error)
         }
-    }
-
-    private static func name(_ text: String) -> String? {
-        let name = text.trimmingCharacters(in: .whitespaces)
-        return name.isEmpty ? nil : name
     }
 
     // MARK: Remove for good
@@ -256,4 +286,10 @@ public final class FilesModel {
         let client = client
         await actions.run(action, title) { try work(client) }
     }
+}
+
+private struct GroupMembershipSaveError: LocalizedError {
+    let lines: [String]
+
+    var errorDescription: String? { lines.joined(separator: "\n") }
 }

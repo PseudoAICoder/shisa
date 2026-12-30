@@ -49,7 +49,7 @@ struct VaultSettingsView: View {
                         if model.hasEdits {
                             Button("Discard Changes", action: model.discardEdits)
                         }
-                        Button("Save Settings") { Task { await model.save() } }
+                        Button("Save") { Task { await model.save() } }
                             .buttonStyle(.borderedProminent)
                             .disabled(!model.canSave)
                     }

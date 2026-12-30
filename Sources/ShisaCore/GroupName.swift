@@ -2,32 +2,20 @@ import Foundation
 
 public enum GroupNameError: Error, Equatable, Sendable, CustomStringConvertible {
     case empty
-    case tooLong(String)
-    case controlCharacter(String)
-    case comma(String)
+    case nullCharacter
 
     public var description: String {
         switch self {
         case .empty: "a group name cannot be empty"
-        case .tooLong: "a group name can have at most \(GroupName.maxLength) characters"
-        case .controlCharacter: "a group name cannot have control characters"
-        case .comma(let name): "a group name cannot have a comma: \(name)"
+        case .nullCharacter: "a group name cannot have a null character"
         }
     }
 }
 
-/// The rules for a group name that a person gives: not empty, at most `maxLength` characters, no control or format
-/// characters (Unicode Cc and Cf), and no `,` (lists of groups are joined with commas).
 public enum GroupName {
-    public static let maxLength = 64
-
     public static func validate(_ name: String) throws {
         guard !name.isEmpty else { throw GroupNameError.empty }
-        guard name.count <= maxLength else { throw GroupNameError.tooLong(name) }
-        guard !name.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains) else {
-            throw GroupNameError.controlCharacter(name)
-        }
-        guard !name.contains(",") else { throw GroupNameError.comma(name) }
+        guard !name.utf8.contains(0) else { throw GroupNameError.nullCharacter }
     }
 
     public static func isValid(_ name: String) -> Bool {
@@ -37,5 +25,32 @@ public enum GroupName {
     /// The names sorted, each once.
     public static func normalized(_ names: some Sequence<String>) -> [String] {
         Set(names).sorted()
+    }
+
+    /// The label for a group in text. Quotes distinguish spaces and delimiters from the surrounding text.
+    public static func display(_ name: String) -> String {
+        guard name == "-" || name.first?.isWhitespace == true || name.last?.isWhitespace == true
+                || name.unicodeScalars.contains(where: { ",*\"\\".unicodeScalars.contains($0) || needsEscape($0) })
+        else { return name }
+        var label = "\""
+        for scalar in name.unicodeScalars {
+            switch scalar {
+            case "\\", "\"": label += "\\\(scalar)"
+            case let scalar where needsEscape(scalar): label += "\\u{\(String(scalar.value, radix: 16))}"
+            default: label.unicodeScalars.append(scalar)
+            }
+        }
+        return label + "\""
+    }
+
+    static func needsEscape(_ scalar: Unicode.Scalar) -> Bool {
+        switch scalar {
+        case "\u{200C}", "\u{200D}": return false
+        default:
+            switch scalar.properties.generalCategory {
+            case .control, .format, .lineSeparator, .paragraphSeparator: return true
+            default: return false
+            }
+        }
     }
 }
