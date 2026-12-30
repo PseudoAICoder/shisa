@@ -27,7 +27,11 @@ import XPC
         var epochFailure = StatusReport(closed: .closed(epoch))
         epochFailure.nativeCheck = epoch
 
-        for report in [providerFailure, epochFailure] {
+        let temporary = RuntimeChecks.integrityKeyUnavailable
+        var unavailable = StatusReport(closed: .closed(temporary))
+        unavailable.nativeCheck = temporary
+
+        for report in [providerFailure, epochFailure, unavailable] {
             let fixture = ListenerFixture(handler: RecordingHandler(statusReport: report))
             for role in [CallerRole.cli, .app] {
                 let client = try fixture.connect(role: role)

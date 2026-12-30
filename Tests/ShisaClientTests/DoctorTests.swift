@@ -100,6 +100,18 @@ struct LaunchctlRunner: CommandRunner {
         }
     }
 
+    @Test func temporaryIntegrityFailureUsesRestartAdvice() {
+        let failure = RuntimeChecks.integrityKeyUnavailable
+        var report = StatusReport(closed: .closed(failure))
+        report.nativeCheck = failure
+        let response = ControlResponse.status(report)
+        let probe = Doctor.probeDaemon { FakeDaemon { _ in response } }
+        let check = Doctor.integrity(probe)
+        #expect(check.status == .fail)
+        #expect(check.fix == failure.fix)
+        #expect(check.fix?.contains("restart Shisa") == true)
+    }
+
     @Test func epochFailureUsesTheMigrationStepsFromTheDaemon() {
         let failure = RuntimeChecks.storeEpoch(bundle: 5, store: 2)
         var report = StatusReport(closed: .closed(failure))

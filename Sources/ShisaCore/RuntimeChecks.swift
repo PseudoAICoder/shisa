@@ -273,6 +273,11 @@ public enum RuntimeChecks {
                                 + "then each later epoch change in order, then this build")
     }
 
+    package static let integrityKeyUnavailable = RuntimeCheck(
+        id: .integrity, outcome: .doNotMount, detail: "The Secure Enclave could not process the integrity key.",
+        fix: "Unlock the Mac and restart Shisa. Keep the existing vault and Keychain items."
+    )
+
     /// Row 5: the keychain items exist and the MACs of the `meta` and `keys` rows are correct, from the daemon's
     /// attempt to open the vault. `nil` means the open worked.
     public static func secrets(failure: String?) -> RuntimeCheck {

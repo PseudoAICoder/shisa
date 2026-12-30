@@ -114,7 +114,7 @@ public enum Daemon {
     /// Keeps the vault closed after a failed check (install spec 11): no volume, so each link resolves to
     /// nothing, and each request gets the reason and the fix. Waits until launchd stops the daemon.
     static func failClosed(_ check: RuntimeCheck, _ context: DaemonContext) -> Never {
-        let nativeCheck = check.id == .vaultEpoch ? check : nil
+        let nativeCheck = check.id == .vaultEpoch || check == RuntimeChecks.integrityKeyUnavailable ? check : nil
         context.handler.replace(UnavailableHandler(.closed(check), checks: context.handler.checks, nativeCheck: nativeCheck))
         context.events.report(.vaultClosed(.checkFailed, check: check))
         let paths = context.paths
@@ -343,10 +343,7 @@ final class Running: Sendable {
         } catch let error as SecretItemError {
             throw RuntimeCheckFailure(check: RuntimeChecks.secrets(failure: describeVaultError(error)))
         } catch DeviceKeyError.integrityKeyUnavailable {
-            throw RuntimeCheckFailure(check: RuntimeCheck(
-                id: .integrity, outcome: .doNotMount, detail: DeviceKeyError.integrityKeyUnavailable.description,
-                fix: "Unlock the Mac and restart Shisa. Keep the existing vault and Keychain items."
-            ))
+            throw RuntimeCheckFailure(check: RuntimeChecks.integrityKeyUnavailable)
         } catch let error as DeviceKeyError where error == .publicKeyMismatch || error.isUnreadableBlob {
             throw RuntimeCheckFailure(check: RuntimeChecks.secrets(failure: describeVaultError(error)))
         } catch let error as VaultDatabaseError where error.isIntegrityFailure {
