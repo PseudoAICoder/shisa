@@ -1,3 +1,4 @@
+@testable import ShisaDial
 import Foundation
 import ShisaCore
 import Testing

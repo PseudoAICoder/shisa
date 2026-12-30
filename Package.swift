@@ -24,10 +24,11 @@ let package = Package(
     targets: [
         .target(name: "ShisaFSProtocol"),
         .target(name: "ShisaCore", dependencies: ["ShisaFSProtocol"]),
-        .target(name: "ShisaApple", dependencies: ["ShisaCore"]),
+        .target(name: "ShisaDial"),
+        .target(name: "ShisaApple", dependencies: ["ShisaDial", "ShisaCore"]),
         .target(name: "ShisaXPC", dependencies: ["ShisaCore", "ShisaFSProtocol"]),
         .target(name: "ShisaClient", dependencies: ["ShisaFSProtocol", "ShisaCore", "ShisaXPC"]),
-        .target(name: "ShisaAppKit", dependencies: ["ShisaClient", "ShisaCore", "ShisaRelease"]),
+        .target(name: "ShisaAppKit", dependencies: ["ShisaDial", "ShisaClient", "ShisaCore", "ShisaRelease"]),
         .executableTarget(
             name: "shisa",
             dependencies: [
@@ -62,7 +63,7 @@ let package = Package(
         .testTarget(name: "ShisaDaemonKitTests", dependencies: ["ShisaDaemonKit", "ShisaCore"]),
         .testTarget(name: "ShisaXPCTests", dependencies: ["ShisaCore", "ShisaFSProtocol", "ShisaXPC"]),
         .testTarget(name: "ShisaClientTests", dependencies: ["ShisaTestSupport", "ShisaClient", "ShisaCore"]),
-        .testTarget(name: "ShisaAppKitTests", dependencies: ["ShisaTestSupport", "ShisaAppKit", "ShisaClient", "ShisaCore"]),
+        .testTarget(name: "ShisaAppKitTests", dependencies: ["ShisaDial", "ShisaTestSupport", "ShisaAppKit", "ShisaClient", "ShisaCore"]),
         .testTarget(name: "ShisaCLITests", dependencies: ["ShisaTestSupport", "ShisaClient", "ShisaCore", "ShisaControl", "ShisaXPC", "ShisaRelease", "shisa"]),
         .testTarget(name: "ShisadIntegrationTests", dependencies: ["ShisaCore", "ShisaXPC", "shisa-testvault"]),
     ]

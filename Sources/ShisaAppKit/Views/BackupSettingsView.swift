@@ -1,3 +1,4 @@
+import ShisaDial
 import AppKit
 import ShisaCore
 import SwiftUI

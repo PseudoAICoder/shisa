@@ -345,7 +345,8 @@ public final class Gate: Sendable {
         let with: [String: JSONValue] = ["with": .string(file.path)]
         switch outcome {
         case .approved(let session):
-            let until = clock.now().addingTimeInterval(settings.window)
+            let seconds = session.accessSeconds.map { Double(min(Config.maxWindowSeconds, max(1, $0))) } ?? settings.window
+            let until = clock.now().addingTimeInterval(seconds)
             var unlocked: [NewGrant] = []
             do {
                 let plaintext = try session.decrypt(loadDocument(file.id), expectedID: file.id)
@@ -367,12 +368,12 @@ public final class Gate: Sendable {
                 }
             }
             grants.add(unlocked)
-            audit?.record(.approved, file: file.path, ["seconds": .number(settings.window)])
+            audit?.record(.approved, file: file.path, ["seconds": .number(seconds)])
             for companion in added {
-                audit?.record(.approved, file: companion.path, with.merging(["seconds": .number(settings.window)]) { $1 })
+                audit?.record(.approved, file: companion.path, with.merging(["seconds": .number(seconds)]) { $1 })
             }
             if settings.mode == .retry {
-                events?.report(.approvedForRetry(file, windowSeconds: Int(settings.window.rounded())))
+                events?.report(.approvedForRetry(file, windowSeconds: Int(seconds.rounded())))
             }
             return .approved
         case .refused(.screenLocked):

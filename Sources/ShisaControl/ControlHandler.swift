@@ -881,10 +881,11 @@ package final class ControlHandler: ControlRequestHandling {
         let settings = config.withLock { $0 }
         let requested = seconds ?? settings.windowSeconds
         guard requested > 0 else { throw ControlFailure(.usage, "the duration must be positive") }
-        let lifetime = min(requested, settings.maxApproveSeconds)
+        let initial = min(requested, settings.maxApproveSeconds)
         let expansion = expand(targets)
         let session = try requireApproval(targets, companions: expansion, reason: .approve(endOnLock: endOnLock),
-                                          seconds: lifetime, source: "approve", peer: peer)
+                                          seconds: initial, source: "approve", maximumSeconds: settings.maxApproveSeconds, peer: peer)
+        let lifetime = session.accessSeconds.map { min(settings.maxApproveSeconds, Config.maxWindowSeconds, max(1, $0)) } ?? initial
         let decrypted = try decryptAll(session, Unlocking.all(targets, expansion), source: "approve")
         let until = Date().addingTimeInterval(TimeInterval(lifetime))
         grants.add(decrypted.map { unlocking, plaintext in
@@ -953,7 +954,7 @@ package final class ControlHandler: ControlRequestHandling {
     @discardableResult
     func requireApproval(
         _ targets: [Target], companions expansion: Expansion = .none, reason: Reason, seconds: Int, source: String,
-        subject: String? = nil, context: [String: JSONValue] = [:], foldersToUnwatch: [String]? = nil, peer: (any ControlPeer)?
+        maximumSeconds: Int? = nil, subject: String? = nil, context: [String: JSONValue] = [:], foldersToUnwatch: [String]? = nil, peer: (any ControlPeer)?
     ) throws -> any UnlockSession {
         let audited = Unlocking.all(targets, expansion)
         @Sendable func record(_ event: AuditEvent, _ fields: [String: JSONValue]) {
@@ -965,7 +966,7 @@ package final class ControlHandler: ControlRequestHandling {
             for unlocking in audited { audit.record(event, file: unlocking.target.path, unlocking.fields(fields)) }
         }
         let request = ApprovalRequest(files: targets.map(\.reference), companions: expansion.companions, reason: reason,
-                                      requestedSeconds: seconds, created: Date(), foldersToUnwatch: foldersToUnwatch)
+                                      requestedSeconds: seconds, created: Date(), maximumSeconds: maximumSeconds, foldersToUnwatch: foldersToUnwatch)
         let outcome: UnlockOutcome = unlocker.screenLocked ? .refused(.screenLocked) : awaitUnlock(request, peer: peer) {
             record(.prompt, ["source": .string(source)])
         }

@@ -178,6 +178,23 @@ import Testing
         #expect(rig.liveContent(b) == (endOnLock ? nil : second))
     }
 
+    @Test func selectedTimeAppliesToOneApproval() async throws {
+        let rig = try ControlRig(config: Config(windowSeconds: 60))
+        let entry = try await rig.setUpProtected("a", sampleContent(5))
+        let selection = FileSelection(paths: [entry.path])
+        rig.unlocker.set(.approveFor(15))
+        let before = Date()
+        guard case .granted(let infos) = await rig.call(.approve(selection: selection, seconds: nil)) else {
+            Issue.record("expected grants")
+            return
+        }
+        #expect(infos[0].until >= before.addingTimeInterval(15))
+        #expect(infos[0].until <= Date().addingTimeInterval(15))
+        rig.unlocker.set(.approve)
+        #expect(isGranted(await rig.call(.approve(selection: selection, seconds: nil))))
+        #expect(rig.unlocker.calls.withLock { $0.map(\.requestedSeconds) } == [60, 60])
+    }
+
     @Test func approveIsCappedByTheConfiguredMaximum() async throws {
         let rig = try ControlRig(config: Config(maxApproveSeconds: 30))
         let entry = try await rig.setUpProtected("a", sampleContent(5))

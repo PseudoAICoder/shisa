@@ -15,6 +15,7 @@ final class ApprovalDialog {
     init(authentication: AuthenticationContext, presentation: ApprovalPresentation) {
         self.authentication = authentication
         self.presentation = presentation
+        authentication.selectedSeconds = presentation.accessSeconds
     }
 
     func begin(_ reply: CheckedContinuation<ApprovalResult, Never>, onStart: @Sendable () -> Void) {
@@ -41,7 +42,9 @@ final class ApprovalDialog {
             self?.useSystemDialog()
         }, cancel: { [weak self] in
             self?.cancel()
-        })
+        }, changeSeconds: { [weak self] seconds in
+            self?.authentication.selectedSeconds = seconds
+        }, selection: authentication.selectedSeconds)
         let host = NSHostingView(rootView: view)
         host.safeAreaRegions = []
         let panel = NSPanel(contentRect: NSRect(origin: .zero, size: host.fittingSize),

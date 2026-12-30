@@ -1,3 +1,4 @@
+import ShisaDial
 import Foundation
 import Observation
 import ShisaClient

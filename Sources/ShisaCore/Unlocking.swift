@@ -4,10 +4,13 @@ import Foundation
 /// Unwraps file keys after one approval. One session may serve several files: one authenticated
 /// Secure Enclave context allows multiple key operations.
 public protocol UnlockSession: Sendable {
+    var accessSeconds: Int? { get }
     func unwrapFileKey(_ document: StoreDocument, expectedID: String) throws -> SymmetricKey
 }
 
 extension UnlockSession {
+    public var accessSeconds: Int? { nil }
+
     /// Unwraps the file key and decrypts the content into locked memory.
     public func decrypt(_ document: StoreDocument, expectedID: String) throws -> SecureBytes {
         let fileKey = try unwrapFileKey(document, expectedID: expectedID)
@@ -84,7 +87,10 @@ public struct SoftwareDeviceKey: HybridDeviceSecret, Sendable {
 public struct SoftwareKeySession: UnlockSession {
     let key: SoftwareDeviceKey
 
-    public init(key: SoftwareDeviceKey) {
+    public let accessSeconds: Int?
+
+    public init(key: SoftwareDeviceKey, accessSeconds: Int? = nil) {
+        self.accessSeconds = accessSeconds
         self.key = key
     }
 

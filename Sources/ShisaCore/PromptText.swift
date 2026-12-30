@@ -4,6 +4,10 @@ import Foundation
 /// verb phrase that completes that sentence.
 public enum PromptText {
     public static func reason(for request: ApprovalRequest) -> String {
+        reason(for: request, accessSeconds: nil)
+    }
+
+    public static func reason(for request: ApprovalRequest, accessSeconds: Int?) -> String {
         switch request.reason {
         case .open:
             return "unlock \(withCompanions(request.files, request.companions)) for a program that is opening it"
@@ -11,7 +15,7 @@ public enum PromptText {
             let subject = request.files.count == 1
                 ? withCompanions(request.files, request.companions)
                 : fileCount(request.files, adding: request.companions)
-            return "unlock \(subject) for \(duration(seconds: request.requestedSeconds))"
+            return "unlock \(subject) for \(duration(seconds: accessSeconds ?? request.requestedSeconds))"
         case .unprotect:
             return "unprotect \(pathOrCount(request.files))"
         case .run(let commandLine, _):
