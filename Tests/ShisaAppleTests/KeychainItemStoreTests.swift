@@ -251,3 +251,21 @@ final class AtomicCounter: Sendable {
         }
     }
 }
+
+extension DeviceKeyTests {
+    @Test func enclaveWrapPreservesLegacyIntegrityKeyAcrossReload() throws {
+        let service = "synthetic.integrity"
+        let group = "synthetic.e1"
+        let original = SymmetricKey(size: .bits256)
+        var item = original.withUnsafeBytes { Data($0) }
+        var persisted = Data()
+        let writer = IntegrityKeyEnvelope.secureEnclave(group: group, service: service)
+        let migrated = try writer.load(&item) { persisted = $0 }
+        #expect(item.isEmpty)
+        #expect(migrated == original)
+        #expect(original.withUnsafeBytes { persisted.range(of: Data($0)) } == nil)
+        let reader = IntegrityKeyEnvelope.secureEnclave(group: group, service: service)
+        let loaded = try reader.load(&persisted) { _ in Issue.record("Unexpected migration") }
+        #expect(loaded == original)
+    }
+}

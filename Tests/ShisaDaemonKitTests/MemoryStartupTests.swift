@@ -42,7 +42,11 @@ extension MemoryStartupTests {
             let table = GrantTable()
             table.add(fileID: "fixture", plaintext: bytes, source: .open, expiry: .at(Date().addingTimeInterval(60)))
             guard table.liveGrant("fixture") === bytes else { exit(2) }
-            withExtendedLifetime(table) { _ = kill(getpid(), SIGKILL) }
+            withExtendedLifetime(table) {
+                guard raise(SIGKILL) == 0 else { exit(3) }
+                sleep(1)
+                exit(4)
+            }
         }
         let log = killed.standardOutputContent + killed.standardErrorContent
         #expect(!String(decoding: log, as: UTF8.self).contains("synthetic-shisa-crash-marker"))
