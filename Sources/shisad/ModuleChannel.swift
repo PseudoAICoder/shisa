@@ -59,6 +59,7 @@ final class ModulePeer: @unchecked Sendable {
 
     let connection: xpc_connection_t
     let session = ModuleSession()
+    let transport = ModuleServerSession()
     private let pin: ModuleBuildPin
     private let known = Mutex<Known?>(nil)
 
@@ -138,28 +139,47 @@ final class ModuleChannel: ControlSideChannel {
     func receive(_ message: xpc_object_t, on connection: xpc_connection_t) {
         guard let reply = xpc_dictionary_create_reply(message) else { return }
         let peer = peer(for: connection)
-        var length = 0
-        guard let pointer = xpc_dictionary_get_data(message, ModuleWire.messageKey, &length) else {
-            send(.failure(errno: EINVAL), reply: reply, peer: peer)
-            return
-        }
-        let request: ModuleRequest
-        do {
-            request = try ModuleWire.decode(ModuleRequest.self, from: Data(bytes: pointer, count: length))
-        } catch {
-            send(.failure(errno: EINVAL), reply: reply, peer: peer)
-            return
-        }
         guard identify(peer, by: message).acceptedModule else {
             send(.failure(errno: EPERM), reply: reply, peer: peer)
             return
         }
+        guard let encoded = ModuleTransport.data(message, ModuleWire.messageKey),
+              let request = try? ModuleWire.decode(ModuleRequest.self, from: encoded) else {
+            send(.failure(errno: EINVAL), reply: reply, peer: peer)
+            return
+        }
+        if request == .hello {
+            do {
+                try peer.transport.greet(message, reply: reply)
+                send(.hello(version: ModuleWire.version), reply: reply, peer: peer)
+            } catch {
+                send(.failure(errno: EIO), reply: reply, peer: peer)
+            }
+            return
+        }
+        let sequence = xpc_dictionary_get_uint64(message, ModuleTransport.sequence)
+        guard let cipher = peer.transport.accept(sequence: sequence) else {
+            send(.failure(errno: EACCES), reply: reply, peer: peer)
+            return
+        }
+        if case .close = request {
+            send(module.handle(request, session: peer.session), reply: reply, peer: peer)
+            return
+        }
+        let expected = ModuleTransport.generation(of: message)
+        if case .read(_, let offset, let length) = request,
+           expected == nil || offset < 0 || !(0...ModuleWire.maxReadLength).contains(length) {
+            send(.failure(errno: EACCES), reply: reply, peer: peer)
+            return
+        }
         let box = XPCBox(reply)
         work.async { [self] in
-            let answer = module.handle(request, session: peer.session) { bytes in
-                if let base = bytes.baseAddress, bytes.count > 0 {
-                    xpc_dictionary_set_data(box.object, ModuleWire.bytesKey, base, bytes.count)
-                }
+            let answer = module.handleAuthenticated(request, session: peer.session, expectedGeneration: expected, opened: {
+                ModuleTransport.setGeneration($0, on: box.object)
+            }) { bytes, generation in
+                guard generation == expected else { throw ModuleWireError.malformed }
+                let sealed = try cipher.seal(bytes, request: encoded, sequence: sequence, generation: generation)
+                ModuleTransport.set(sealed, ModuleWire.bytesKey, on: box.object)
             }
             send(answer, reply: box.object, peer: peer)
         }
@@ -167,13 +187,18 @@ final class ModuleChannel: ControlSideChannel {
 
     func closed(_ connection: xpc_connection_t) {
         guard let peer = peers.withLock({ $0.removeValue(forKey: ObjectIdentifier(connection)) }) else { return }
+        peer.transport.close()
         module.end(peer.session)
     }
 
-    func broadcast(_ event: ModuleEvent) {
-        guard let data = try? ModuleWire.encode(event) else { return }
+    func broadcast(_ event: ModuleEvent, revoked: [UUID]) {
+        guard let data = try? ModuleWire.encode(event), let ids = try? ModuleWire.encode(revoked) else {
+            for peer in peers.withLock({ Array($0.values) }) { xpc_connection_cancel(peer.connection) }
+            return
+        }
         for peer in peers.withLock({ Array($0.values) }) where peer.knownRole?.acceptedModule == true {
             let message = xpc_dictionary_create(nil, nil, 0)
+            ModuleTransport.set(ids, ModuleTransport.revoked, on: message)
             data.withUnsafeBytes { xpc_dictionary_set_data(message, ModuleWire.messageKey, $0.baseAddress!, $0.count) }
             xpc_connection_send_message(peer.connection, message)
         }

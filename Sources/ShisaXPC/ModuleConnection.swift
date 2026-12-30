@@ -6,7 +6,7 @@ import Synchronization
 import XPC
 
 /// The module's connection to `shisad` (install spec 6.2, 8). The connection carries the daemon's code
-/// requirement, and the first message is a `hello` with no content: no request goes out until a reply to it passed
+/// requirement, and the first message is a `hello` with an ephemeral public key: no request goes out until a reply to it passed
 /// the requirement, so a fake service under the daemon's name never sees a request.
 ///
 /// It starts closed. While it is open, the first request connects, and the next request connects again after a loss.
@@ -48,20 +48,24 @@ public final class ModuleConnection: Sendable {
     private let queue = DispatchQueue(label: "\(ControlIdentity.fileSystem).daemon", attributes: .concurrent)
     private let state = Mutex(State())
     private let onEvent: @Sendable (ModuleEvent) -> Void
+    private let onDisconnect: @Sendable () -> Void
     private let onReconnect: @Sendable () -> Void
 
     /// `onReconnect` runs each time the daemon answers a new `hello` after the first one: events of the time between are lost.
-    public convenience init(onEvent: @escaping @Sendable (ModuleEvent) -> Void, onReconnect: @escaping @Sendable () -> Void) {
+    public convenience init(onEvent: @escaping @Sendable (ModuleEvent) -> Void, onReconnect: @escaping @Sendable () -> Void,
+                            onDisconnect: @escaping @Sendable () -> Void = {}) {
         self.init(to: .machService(ControlIdentity.machService), peerCheck: .requirement(ControlIdentity.daemonRequirement),
-                  onEvent: onEvent, onReconnect: onReconnect)
+                  onEvent: onEvent, onReconnect: onReconnect, onDisconnect: onDisconnect)
     }
 
     init(to target: XPCControlClient.Target, peerCheck: PeerCheck, onEvent: @escaping @Sendable (ModuleEvent) -> Void,
-         onReconnect: @escaping @Sendable () -> Void) {
+         onReconnect: @escaping @Sendable () -> Void,
+         onDisconnect: @escaping @Sendable () -> Void = {}) {
         self.target = target
         self.peerCheck = peerCheck
         self.onEvent = onEvent
         self.onReconnect = onReconnect
+        self.onDisconnect = onDisconnect
     }
 
     /// Lets requests connect. Does nothing when the connection is open.
@@ -82,7 +86,7 @@ public final class ModuleConnection: Sendable {
             completion(ModuleAnswer(reply: .failure(errno: EINVAL)))
             return
         }
-        let pending = PendingRequest(message: message, completion: completion)
+        let pending = PendingRequest(request: request, message: message, completion: completion)
         switch state.withLock({ place(pending, in: &$0.phase) }) {
         case .refuse: pending.fail()
         case .wait: break
@@ -128,14 +132,20 @@ public final class ModuleConnection: Sendable {
             disconnect(only: channel, then: .idle)
             return
         }
-        transmit(PendingRequest(message: hello) { [self] answer in
-            if answer.reply == .hello(version: ModuleWire.version) {
-                finishGreeting(channel)
-            } else {
-                Self.log.error("the daemon did not answer the hello with a valid reply; no request was sent")
+        let handshake = ModuleHandshake()
+        let message = xpc_dictionary_create(nil, nil, 0)
+        ModuleTransport.set(hello, ModuleWire.messageKey, on: message)
+        ModuleTransport.set(handshake.share, ModuleTransport.share, on: message)
+        xpc_connection_send_message_with_reply(channel.connection, message, queue) { [self] reply in
+            guard Self.decode(reply) == .hello(version: ModuleWire.version),
+                  let share = ModuleTransport.data(reply, ModuleTransport.share, limit: 32),
+                  let cipher = try? handshake.establish(peer: share, initiator: true),
+                  channel.install(cipher) else {
                 disconnect(only: channel, then: .idle)
+                return
             }
-        }, on: channel)
+            finishGreeting(channel)
+        }
     }
 
     private func finishGreeting(_ channel: Channel) {
@@ -157,32 +167,37 @@ public final class ModuleConnection: Sendable {
             return state.phase
         }
         left?.channel?.cancel()
+        if case .ready = left, case .idle = next { onDisconnect() }
         left?.waiting.forEach { $0.fail() }
     }
 
     private func transmit(_ pending: PendingRequest, on channel: Channel) {
-        let dictionary = xpc_dictionary_create(nil, nil, 0)
-        pending.message.withUnsafeBytes { xpc_dictionary_set_data(dictionary, ModuleWire.messageKey, $0.baseAddress!, $0.count) }
-        xpc_connection_send_message_with_reply(channel.connection, dictionary, queue) { reply in
-            pending.completion(Self.answer(from: reply))
-        }
-    }
-
-    private static func answer(from reply: xpc_object_t) -> ModuleAnswer {
-        guard xpc_get_type(reply) == XPC_TYPE_DICTIONARY else {
-            if reply === XPC_ERROR_PEER_CODE_SIGNING_REQUIREMENT {
-                log.error("the service \(ControlIdentity.machService, privacy: .public) does not meet the daemon requirement")
+        let sent = channel.submit(pending.request) { sequence, generation in
+            let dictionary = xpc_dictionary_create(nil, nil, 0)
+            ModuleTransport.set(pending.message, ModuleWire.messageKey, on: dictionary)
+            xpc_dictionary_set_uint64(dictionary, ModuleTransport.sequence, sequence)
+            if let generation { ModuleTransport.setGeneration(generation, on: dictionary) }
+            xpc_connection_send_message_with_reply(channel.connection, dictionary, queue) { reply in
+                guard let decoded = Self.decode(reply) else { return pending.fail() }
+                do {
+                    let answer = try channel.answer(decoded, reply: reply, pending: pending,
+                                                    sequence: sequence, generation: generation)
+                    pending.completion(answer)
+                } catch {
+                    pending.fail()
+                }
             }
-            return ModuleAnswer(reply: .failure(errno: EIO))
         }
-        guard let message = data(reply, ModuleWire.messageKey), let answer = try? ModuleWire.decode(ModuleReply.self, from: message)
-        else { return ModuleAnswer(reply: .failure(errno: EIO)) }
-        return ModuleAnswer(reply: answer, bytes: data(reply, ModuleWire.bytesKey))
+        if !sent {
+            if case .read = pending.request { pending.completion(ModuleAnswer(reply: .failure(errno: EACCES))) }
+            else { pending.fail() }
+        }
     }
 
-    private static func data(_ message: xpc_object_t, _ key: String) -> Data? {
-        var length = 0
-        return xpc_dictionary_get_data(message, key, &length).map { Data(bytes: $0, count: length) }
+    private static func decode(_ reply: xpc_object_t) -> ModuleReply? {
+        guard xpc_get_type(reply) == XPC_TYPE_DICTIONARY,
+              let message = ModuleTransport.data(reply, ModuleWire.messageKey) else { return nil }
+        return try? ModuleWire.decode(ModuleReply.self, from: message)
     }
 
     private func receive(_ event: xpc_object_t, on channel: Channel) {
@@ -193,9 +208,13 @@ public final class ModuleConnection: Sendable {
         let isReady = state.withLock { state in
             if case .ready(channel) = state.phase { true } else { false }
         }
-        guard isReady, let message = Self.data(event, ModuleWire.messageKey),
-              let decoded = try? ModuleWire.decode(ModuleEvent.self, from: message)
-        else { return }
+        guard isReady else { return }
+        guard let message = ModuleTransport.data(event, ModuleWire.messageKey),
+              let decoded = try? ModuleWire.decode(ModuleEvent.self, from: message),
+              let ids = ModuleTransport.data(event, ModuleTransport.revoked),
+              let revoked = try? ModuleWire.decode([UUID].self, from: ids)
+        else { return disconnect(only: channel, then: .idle) }
+        channel.revoke(Set(revoked))
         onEvent(decoded)
     }
 }
@@ -211,7 +230,76 @@ private final class Channel: Equatable, @unchecked Sendable {
         cancel()
     }
 
+    private struct State {
+        var closed = false
+        var cipher: ModuleCipher?
+        var sequence: UInt64 = 0
+        var grants: [String: UUID] = [:]
+    }
+
+    private let state = Mutex(State())
+
+    func install(_ cipher: ModuleCipher) -> Bool {
+        state.withLock {
+            guard !$0.closed else { return false }
+            $0.cipher = cipher
+            return true
+        }
+    }
+
+    func submit(_ request: ModuleRequest, send: (UInt64, UUID?) -> Void) -> Bool {
+        state.withLock { state in
+            guard state.cipher != nil, state.sequence < UInt64.max else { return false }
+            var generation: UUID?
+            switch request {
+            case .read(let path, let offset, let length):
+                guard offset >= 0, (0...ModuleWire.maxReadLength).contains(length),
+                      let id = state.grants[path] else { return false }
+                generation = id
+            case .close(let path, _): state.grants[path] = nil
+            default: break
+            }
+            state.sequence += 1
+            send(state.sequence, generation)
+            return true
+        }
+    }
+
+    func answer(_ decoded: ModuleReply, reply: xpc_object_t, pending: PendingRequest,
+                sequence: UInt64, generation: UUID?) throws -> ModuleAnswer {
+        try state.withLock { state in
+            guard let cipher = state.cipher else { throw ModuleWireError.malformed }
+            if case .failure = decoded { return ModuleAnswer(reply: decoded) }
+            switch (pending.request, decoded) {
+            case (.open(let path, _, _, _), .opened):
+                guard let id = ModuleTransport.generation(of: reply) else { throw ModuleWireError.malformed }
+                state.grants[path] = id
+            case (.read(let path, _, let length), .bytes(let count)):
+                guard let generation, state.grants[path] == generation else {
+                    return ModuleAnswer(reply: .failure(errno: EACCES))
+                }
+                guard count >= 0, count <= length,
+                      let payload = ModuleTransport.data(reply, ModuleWire.bytesKey, limit: count + 28)
+                else { throw ModuleWireError.malformed }
+                let bytes = try cipher.open(payload, count: count, request: pending.message,
+                                            sequence: sequence, generation: generation)
+                return ModuleAnswer(reply: decoded, bytes: bytes)
+            case (.read, _), (_, .bytes), (.open, _): throw ModuleWireError.malformed
+            default: break
+            }
+            return ModuleAnswer(reply: decoded)
+        }
+    }
+
+    func revoke(_ ids: Set<UUID>) {
+        state.withLock { $0.grants = $0.grants.filter { !ids.contains($0.value) } }
+    }
+
     func cancel() {
+        state.withLock {
+            $0.cipher?.close()
+            $0 = State(closed: true)
+        }
         xpc_connection_cancel(connection)
     }
 
@@ -222,10 +310,12 @@ private final class Channel: Equatable, @unchecked Sendable {
 
 /// FSKit's reply handlers are not `Sendable`, but FSKit allows a call to them from any thread, once.
 private final class PendingRequest: @unchecked Sendable {
+    let request: ModuleRequest
     let message: Data
     let completion: (ModuleAnswer) -> Void
 
-    init(message: Data, completion: @escaping (ModuleAnswer) -> Void) {
+    init(request: ModuleRequest, message: Data, completion: @escaping (ModuleAnswer) -> Void) {
+        self.request = request
         self.message = message
         self.completion = completion
     }

@@ -68,6 +68,7 @@ public struct EndedGrant: Equatable, Sendable {
     public var source: GrantSource
     public var leaseID: UUID?
     public var reason: GrantEndReason
+    public var generation: UUID
 }
 
 /// The content that one approval unlocked for one file. An `open` grant always ends on screen lock.
@@ -92,7 +93,8 @@ public struct NewGrant: Sendable {
 
 /// Live grants and the denial cool-off table. Thread-safe; callable from any thread.
 public final class GrantTable: Sendable {
-    struct Grant {
+    struct Grant: Sendable {
+        let generation: UUID
         let plaintext: SecureBytes
         let source: GrantSource
         let expiry: GrantExpiry
@@ -106,11 +108,11 @@ public final class GrantTable: Sendable {
         var leaseEnds: [UUID: GrantEndReason] = [:]
         var coolOffSeconds: Int
 
-        mutating func finish(fileID: String, grant: Grant, reason: GrantEndReason) -> EndedGrant {
-            grant.plaintext.wipe()
+        mutating func finish(fileID: String, grant: Grant, reason: GrantEndReason, replacement: SecureBytes? = nil) -> EndedGrant {
+            if grant.plaintext !== replacement { grant.plaintext.wipe() }
             let leaseID = grant.expiry.leaseID
             if let leaseID, leaseEnds[leaseID] == nil { leaseEnds[leaseID] = reason }
-            return EndedGrant(fileID: fileID, source: grant.source, leaseID: leaseID, reason: reason)
+            return EndedGrant(fileID: fileID, source: grant.source, leaseID: leaseID, reason: reason, generation: grant.generation)
         }
 
         func isLive(lease leaseID: UUID) -> Bool {
@@ -153,14 +155,20 @@ public final class GrantTable: Sendable {
     /// Stores the grants of one approval, ending any grants that they replace.
     @discardableResult
     public func add(_ new: [NewGrant]) -> [EndedGrant] {
+        install(new, firstGeneration: UUID())
+    }
+
+    @discardableResult
+    func install(_ new: [NewGrant], firstGeneration: UUID) -> [EndedGrant] {
         let ended = reported(state.withLock { state in
             var ended: [EndedGrant] = []
-            for grant in new {
-                if let old = state.grants[grant.fileID], old.plaintext !== grant.plaintext {
-                    ended.append(state.finish(fileID: grant.fileID, grant: old, reason: .replaced))
+            for (index, grant) in new.enumerated() {
+                if let old = state.grants[grant.fileID] {
+                    ended.append(state.finish(fileID: grant.fileID, grant: old, reason: .replaced, replacement: grant.plaintext))
                 }
-                state.grants[grant.fileID] = Grant(plaintext: grant.plaintext, source: grant.source, expiry: grant.expiry,
-                                                   endOnLock: grant.endsOnLock)
+                let generation = index == 0 ? firstGeneration : UUID()
+                state.grants[grant.fileID] = Grant(generation: generation, plaintext: grant.plaintext, source: grant.source,
+                                                   expiry: grant.expiry, endOnLock: grant.endsOnLock)
                 state.coolOff[grant.fileID] = nil
             }
             return ended
@@ -179,10 +187,21 @@ public final class GrantTable: Sendable {
 
     /// The plaintext for `fileID` if a grant is live. Expired grants are wiped; collect them with `takeExpired()`.
     public func liveGrant(_ fileID: String) -> SecureBytes? {
-        let now = clock.now()
-        return state.withLock { state in
-            Self.prune(&state, now: now)
-            return state.grants[fileID]?.plaintext
+        liveEntry(fileID)?.plaintext
+    }
+
+    func liveEntry(_ fileID: String) -> Grant? {
+        state.withLock { state in
+            Self.prune(&state, now: clock.now())
+            return state.grants[fileID]
+        }
+    }
+
+    func withLiveBytes<R>(_ fileID: String, generation: UUID, body: (UnsafeRawBufferPointer) -> R) -> R? {
+        guard let grant = liveEntry(fileID), grant.generation == generation else { return nil }
+        return try? grant.plaintext.withUnsafeBytes { bytes -> R? in
+            guard clock.now() < grant.expiry.deadline else { return nil }
+            return body(bytes)
         }
     }
 

@@ -3,6 +3,7 @@ import Foundation
 import Security
 import ShisaFSProtocol
 import Synchronization
+import System
 import Testing
 @testable import ShisaCore
 
@@ -24,7 +25,7 @@ import Testing
         }
         let node = ModuleNode(path: "/abc", kind: .directory, fileID: nil, size: 0, permissions: 0o700, linkCount: 2, modified: 1.5)
         let replies: [ModuleReply] = [
-            .hello(version: 1), .node(node), .entries([ModuleEntry(name: "abc", node: node)]), .opened, .bytes(count: 12), .closed,
+            .hello(version: ModuleWire.version), .node(node), .entries([ModuleEntry(name: "abc", node: node)]), .opened, .bytes(count: 12), .closed,
             .failure(errno: EACCES),
         ]
         for reply in replies {
@@ -36,16 +37,16 @@ import Testing
 
     @Test func helloCarriesNoContent() throws {
         let text = String(decoding: try ModuleWire.encode(ModuleRequest.hello), as: UTF8.self)
-        #expect(text == #"{"body":{"hello":{}},"v":1}"#)
+        #expect(text == #"{"body":{"hello":{}},"v":2}"#)
     }
 
     @Test func refusesOtherVersionsMalformedAndOversizedMessages() throws {
-        #expect(throws: ModuleWireError.unsupportedVersion(2)) {
-            try ModuleWire.decode(ModuleRequest.self, from: Data(#"{"v":2,"body":{"hello":{}}}"#.utf8))
+        #expect(throws: ModuleWireError.unsupportedVersion(1)) {
+            try ModuleWire.decode(ModuleRequest.self, from: Data(#"{"v":1,"body":{"hello":{}}}"#.utf8))
         }
         #expect(throws: ModuleWireError.malformed) { try ModuleWire.decode(ModuleRequest.self, from: Data("[1,2]".utf8)) }
         #expect(throws: ModuleWireError.malformed) {
-            try ModuleWire.decode(ModuleRequest.self, from: Data(#"{"v":1,"body":{"format":{}}}"#.utf8))
+            try ModuleWire.decode(ModuleRequest.self, from: Data(#"{"v":2,"body":{"format":{}}}"#.utf8))
         }
         let big = Data(repeating: 0x20, count: ModuleWire.maxMessageBytes + 1)
         #expect(throws: ModuleWireError.tooLarge(big.count)) { try ModuleWire.decode(ModuleRequest.self, from: big) }
@@ -203,6 +204,129 @@ final class CountingUnlocks: Sendable {
 
         fixture.grants.end(entry.id, reason: .lock)
         #expect(read(service, path, session: session).0 == .failure(errno: EACCES))
+    }
+
+    @Test func readBorrowsTheApprovedRangeAndAuthenticatesEOF() throws {
+        let fixture = try GateFixture(settings: hold)
+        let service = service(fixture)
+        let session = ModuleSession()
+        defer { service.end(session) }
+        let entry = fixture.entries[0]
+        let path = fixture.path(entry)
+        let plaintext = try SecureBytes(count: entry.size)
+        fixture.grants.add(fileID: entry.id, plaintext: plaintext, source: .approve, expiry: .at(.distantFuture))
+        let base = try plaintext.withUnsafeBytes { UInt(bitPattern: $0.baseAddress) }
+        var generation: UUID?
+        let request = ModuleRequest.open(path: path, caller: owner, write: false, kind: .open)
+        let reply = service.handleAuthenticated(request, session: session, opened: { generation = $0 }) { _, _ in
+            Issue.record("Open returned file bytes")
+        }
+        #expect(reply == .opened)
+        let original = try #require(generation)
+        var counts = [Int]()
+        for offset in [Int64(3), Int64(entry.size), Int64.max] {
+            let read = ModuleRequest.read(path: path, offset: offset, length: .max)
+            let reply = service.handleAuthenticated(read, session: session, expectedGeneration: original) { bytes, id in
+                #expect(id == original)
+                if offset == 3 { #expect(UInt(bitPattern: bytes.baseAddress) == base + 3) }
+                counts.append(bytes.count)
+            }
+            #expect(reply == .bytes(count: offset == 3 ? entry.size - 3 : 0))
+        }
+        #expect(counts == [entry.size - 3, 0, 0])
+        let ended = fixture.grants.add(fileID: entry.id, plaintext: try SecureBytes(count: entry.size),
+                                       source: .approve, expiry: .at(.distantFuture))
+        #expect(ended.map(\.generation) == [original])
+        #expect(read(service, path, session: session).0 == .failure(errno: EACCES))
+        #expect(service.handle(request, session: session) == .opened)
+        let stale = service.handleAuthenticated(.read(path: path, offset: 0, length: 1), session: session,
+                                                expectedGeneration: original) { _, _ in Issue.record("Stale read") }
+        #expect(stale == .failure(errno: EACCES))
+        #expect(read(service, path, session: session).0 == .bytes(count: entry.size))
+    }
+
+    @Test func failedDeliveryReleasesTheBorrow() async throws {
+        let fixture = try GateFixture(settings: hold)
+        let service = service(fixture)
+        let session = ModuleSession()
+        defer { service.end(session) }
+        let entry = fixture.entries[0]
+        let path = fixture.path(entry)
+        #expect(await open(path, on: service, session: session) == .opened)
+        let request = ModuleRequest.read(path: path, offset: 0, length: 1)
+        let cancelled = service.handleAuthenticated(request, session: session) { _, _ in throw CancellationError() }
+        #expect(cancelled == .failure(errno: ECANCELED))
+        let exhausted = service.handleAuthenticated(request, session: session) { _, _ in throw Errno(rawValue: ENOMEM) }
+        #expect(exhausted == .failure(errno: ENOMEM))
+        #expect(fixture.grants.end(entry.id, reason: .lock).count == 1)
+        #expect(read(service, path, session: session).0 == .failure(errno: EACCES))
+    }
+
+    @Test func revokeWaitsForTheBorrowToFinish() async throws {
+        let fixture = try GateFixture(settings: hold)
+        let service = service(fixture)
+        let session = ModuleSession()
+        defer { service.end(session) }
+        let entry = fixture.entries[0]
+        let path = fixture.path(entry)
+        #expect(await open(path, on: service, session: session) == .opened)
+        let grants = fixture.grants
+        let plaintext = try #require(grants.liveGrant(entry.id))
+        let borrowed = DispatchSemaphore(value: 0)
+        let revoking = DispatchSemaphore(value: 0)
+        let revoked = DispatchSemaphore(value: 0)
+        let results = await concurrently([
+            { @Sendable in
+                let request = ModuleRequest.read(path: path, offset: 0, length: 1)
+                return service.handleAuthenticated(request, session: session) { bytes, _ in
+                    borrowed.signal()
+                    #expect(revoking.wait(timeout: .now() + 2) == .success)
+                    #expect(revoked.wait(timeout: .now() + 0.05) == .timedOut)
+                    #expect(bytes.count == 1)
+                } == .bytes(count: 1)
+            },
+            { @Sendable in
+                guard borrowed.wait(timeout: .now() + 2) == .success else { return false }
+                revoking.signal()
+                let ended = grants.end(entry.id, reason: .lock)
+                revoked.signal()
+                return ended.count == 1
+            },
+        ])
+        #expect(results == [true, true])
+        #expect(plaintext.wiped)
+        #expect(read(service, path, session: session).0 == .failure(errno: EACCES))
+    }
+
+    @Test(arguments: [true, false])
+    func closeOrDisconnectCancelsAnOpenBeforeItCanInstallAHandle(disconnect: Bool) async throws {
+        let fixture = try GateFixture(settings: hold)
+        let service = service(fixture)
+        let session = ModuleSession()
+        let path = fixture.path(fixture.entries[0])
+        fixture.grants.observeStarts { [owner] _ in
+            if disconnect {
+                service.end(session)
+            } else {
+                _ = service.handle(.close(path: path, caller: owner), session: session)
+            }
+        }
+        #expect(await open(path, on: service, session: session) == .failure(errno: ECANCELED))
+        fixture.grants.observeStarts { _ in }
+        #expect(session.openPaths.isEmpty)
+        #expect(fixture.volume.openHandleCount == 0)
+        let next = await open(path, on: service, session: session)
+        #expect(next == (disconnect ? .failure(errno: ECANCELED) : .opened))
+        service.end(session)
+        #expect(fixture.volume.openHandleCount == 0)
+    }
+
+    @Test func exhaustedHandlesCannotWrap() throws {
+        var handles = VaultVolume.Handles(next: .max - 1)
+        let target = VaultVolume.Target(fileID: nil, generation: UUID())
+        #expect(try handles.insert(target).get() == UInt64.max - 1)
+        #expect(throws: Errno(rawValue: EMFILE)) { try handles.insert(target).get() }
+        #expect(handles.open.count == 1)
     }
 
     @Test func upgradeIsGatedLikeOpen() async throws {

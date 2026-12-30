@@ -23,9 +23,9 @@ final class ShisaFileSystem: FSUnaryFileSystem, FSUnaryFileSystemOperations {
         }
         log.notice("load \(path.url.path, privacy: .public)")
         containerStatus = .ready
-        let volume = ShisaVolume(resource: path.url) { onEvent, onReconnect in
+        let volume = ShisaVolume(resource: path.url) { onEvent, onDisconnect in
             if ProbeVolume.isProbe(path.url) { return ProbeSource() }
-            return ModuleConnection(onEvent: onEvent, onReconnect: onReconnect)
+            return ModuleConnection(onEvent: onEvent, onReconnect: {}, onDisconnect: onDisconnect)
         }
         replyHandler(volume, nil)
     }

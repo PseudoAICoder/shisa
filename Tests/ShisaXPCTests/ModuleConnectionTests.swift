@@ -16,8 +16,25 @@ private final class FakeDaemon: @unchecked Sendable {
     private var awaitingHello: Set<ObjectIdentifier> = []
     private var unanswered: [xpc_object_t] = []
     private var opened = 0
+    private let generation = UUID()
+    private var delayed: [(xpc_connection_t, xpc_object_t)] = []
+    private let delayReads: Bool
 
-    init(reply: @escaping Reply = { $0 == .hello ? .hello(version: ModuleWire.version) : .opened }) {
+    var hasDelayedRead: Bool { lock.withLock { !delayed.isEmpty } }
+
+    func releaseReads() {
+        let messages = lock.withLock {
+            defer { delayed.removeAll() }
+            return delayed
+        }
+        for (connection, reply) in messages { xpc_connection_send_message(connection, reply) }
+    }
+
+    private let alterPayload: @Sendable (Data) -> Data
+
+    init(delayReads: Bool = false, alterPayload: @escaping @Sendable (Data) -> Data = { $0 }, reply: @escaping Reply = { $0 == .hello ? .hello(version: ModuleWire.version) : .opened }) {
+        self.delayReads = delayReads
+        self.alterPayload = alterPayload
         self.reply = reply
         xpc_connection_set_event_handler(listener) { [weak self] peer in
             guard let self, xpc_get_type(peer) == XPC_TYPE_CONNECTION else { return }
@@ -42,6 +59,7 @@ private final class FakeDaemon: @unchecked Sendable {
     func broadcast(_ event: ModuleEvent) throws {
         let message = xpc_dictionary_create(nil, nil, 0)
         Self.set(try ModuleWire.encode(event), in: message)
+        ModuleTransport.set(try ModuleWire.encode([generation]), ModuleTransport.revoked, on: message)
         lock.withLock { peers }.forEach { xpc_connection_send_message($0, message) }
     }
 
@@ -50,6 +68,7 @@ private final class FakeDaemon: @unchecked Sendable {
     }
 
     private func accept(_ peer: xpc_connection_t) {
+        let transport = ModuleServerSession()
         nonisolated(unsafe) let connection = peer
         xpc_connection_set_event_handler(peer) { [weak self] event in
             guard let self else { return }
@@ -60,7 +79,7 @@ private final class FakeDaemon: @unchecked Sendable {
                 }
                 return
             }
-            answer(event, on: connection)
+            answer(event, on: connection, transport: transport)
         }
         lock.withLock {
             peers.append(peer)
@@ -82,7 +101,7 @@ private final class FakeDaemon: @unchecked Sendable {
         }
     }
 
-    private func answer(_ message: xpc_object_t, on connection: xpc_connection_t) {
+    private func answer(_ message: xpc_object_t, on connection: xpc_connection_t, transport: ModuleServerSession) {
         var length = 0
         guard let pointer = xpc_dictionary_get_data(message, ModuleWire.messageKey, &length),
               let request = try? ModuleWire.decode(ModuleRequest.self, from: Data(bytes: pointer, count: length)),
@@ -96,8 +115,28 @@ private final class FakeDaemon: @unchecked Sendable {
             lock.withLock { unanswered.append(answer) }
             return
         }
+        switch request {
+        case .hello:
+            try? transport.greet(message, reply: answer)
+        case .open:
+            ModuleTransport.setGeneration(generation, on: answer)
+        case .read:
+            let sequence = xpc_dictionary_get_uint64(message, ModuleTransport.sequence)
+            let encoded = Data(bytes: pointer, count: length)
+            if let cipher = transport.accept(sequence: sequence), ModuleTransport.generation(of: message) == generation,
+               let sealed = try? Data("synthetic".utf8).withUnsafeBytes({
+                   try cipher.seal($0, request: encoded, sequence: sequence, generation: generation)
+               }) {
+                ModuleTransport.set(alterPayload(sealed), ModuleWire.bytesKey, on: answer)
+            }
+        default: break
+        }
         Self.set(data, in: answer)
-        xpc_connection_send_message(connection, answer)
+        if delayReads, case .read = request {
+            lock.withLock { delayed.append((connection, answer)) }
+        } else {
+            xpc_connection_send_message(connection, answer)
+        }
     }
 }
 
@@ -124,6 +163,78 @@ private final class Answers: Sendable {
         let answers = Answers()
         connection.send(Self.request, completion: answers.add)
         return waitUntil { !answers.all.isEmpty } ? answers.all[0] : nil
+    }
+
+    @Test(arguments: [false, true])
+    func onlyAuthenticatedReadReachesTheCaller(tamper: Bool) throws {
+        let marker = Data("synthetic".utf8)
+        let daemon = FakeDaemon(alterPayload: { encrypted in
+            #expect(encrypted.range(of: marker) == nil)
+            return tamper ? marker : encrypted
+        }, reply: { request in
+            switch request {
+            case .hello: .hello(version: ModuleWire.version)
+            case .open: .opened
+            case .read: .bytes(count: marker.count)
+            default: nil
+            }
+        })
+        let events = EventRecorder()
+        let connection = connection(to: daemon, onEvent: events.add)
+        connection.open()
+        defer { connection.close() }
+        let answers = Answers()
+        let caller = ModuleCaller(realUID: 501, effectiveUID: 501)
+        connection.send(.open(path: "/a", caller: caller, write: false, kind: .open), completion: answers.add)
+        try #require(waitUntil { answers.all == [.opened] })
+        let read = ModuleRequest.read(path: "/a", offset: 0, length: marker.count)
+        connection.send(read) { answer in
+            defer { answer.bytes?.wipe() }
+            if tamper { #expect(answer.bytes == nil) }
+            else { #expect((try? answer.bytes?.withUnsafeBytes { Data($0) }) == marker) }
+            answers.add(answer)
+        }
+        try #require(waitUntil { answers.all.count == 2 })
+        #expect(answers.all.last == (tamper ? Self.failure : .bytes(count: marker.count)))
+        try daemon.broadcast(.grantsEnded(fileIDs: ["a"]))
+        try #require(waitUntil { !events.events.isEmpty })
+        connection.send(read, completion: answers.add)
+        #expect(waitUntil { answers.all.last == .failure(errno: EACCES) })
+        #expect(daemon.received.filter { $0 == read }.count == 1)
+    }
+
+    @Test(arguments: [false, true])
+    func delayedReadIsDiscardedAfterRevokeOrDisconnect(disconnect: Bool) throws {
+        let daemon = FakeDaemon(delayReads: true, reply: { request in
+            switch request {
+            case .hello: .hello(version: ModuleWire.version)
+            case .open: .opened
+            case .read: .bytes(count: 9)
+            default: nil
+            }
+        })
+        let events = EventRecorder()
+        let connection = connection(to: daemon, onEvent: events.add)
+        connection.open()
+        defer { connection.close() }
+        let answers = Answers()
+        let caller = ModuleCaller(realUID: 501, effectiveUID: 501)
+        connection.send(.open(path: "/a", caller: caller, write: false, kind: .open), completion: answers.add)
+        try #require(waitUntil { answers.all == [.opened] })
+        connection.send(.read(path: "/a", offset: 0, length: 9)) { answer in
+            #expect(answer.bytes == nil)
+            answers.add(answer)
+        }
+        try #require(waitUntil { daemon.hasDelayedRead })
+        if disconnect {
+            connection.close()
+        } else {
+            try daemon.broadcast(.grantsEnded(fileIDs: ["a"]))
+            try #require(waitUntil { !events.events.isEmpty })
+        }
+        daemon.releaseReads()
+        try #require(waitUntil { answers.all.count == 2 })
+        #expect(answers.all.last == (disconnect ? Self.failure : .failure(errno: EACCES)))
     }
 
     @Test func requestsWaitForTheHelloAndThenGoOut() {
@@ -171,7 +282,7 @@ private final class Answers: Sendable {
     }
 
     @Test func closeAnswersARequestThatTheDaemonHolds() {
-        let daemon = FakeDaemon { $0 == .hello ? .hello(version: ModuleWire.version) : nil }
+        let daemon = FakeDaemon(reply: { $0 == .hello ? .hello(version: ModuleWire.version) : nil })
         let connection = connection(to: daemon)
         connection.open()
         let answers = Answers()
@@ -183,7 +294,7 @@ private final class Answers: Sendable {
     }
 
     @Test func closeAnswersTheRequestsThatWaitForTheHello() {
-        let daemon = FakeDaemon { _ in nil }
+        let daemon = FakeDaemon(reply: { _ in nil })
         let connection = connection(to: daemon)
         connection.open()
         let answers = Answers()
@@ -235,10 +346,10 @@ private final class Answers: Sendable {
 
     @Test func aWrongHelloReplyFailsTheRequestAndTheNextOneTriesAgain() {
         let versions = Mutex([ModuleWire.version + 1])
-        let daemon = FakeDaemon { request in
+        let daemon = FakeDaemon(reply: { request in
             guard request == .hello else { return .opened }
             return .hello(version: versions.withLock { $0.popLast() } ?? ModuleWire.version)
-        }
+        })
         let connection = connection(to: daemon)
         connection.open()
         #expect(call(connection) == Self.failure)
@@ -248,10 +359,10 @@ private final class Answers: Sendable {
 
     @Test func aLossDuringTheHelloFailsTheRequestAndTheNextOneConnects() {
         let holds = Mutex(true)
-        let daemon = FakeDaemon { request in
+        let daemon = FakeDaemon(reply: { request in
             guard request == .hello else { return .opened }
             return holds.withLock { $0 } ? nil : .hello(version: ModuleWire.version)
-        }
+        })
         let connection = connection(to: daemon)
         connection.open()
         let answers = Answers()

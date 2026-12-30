@@ -26,13 +26,14 @@ import Testing
         let plaintext = try bytes()
         table.add(fileID: "a", plaintext: plaintext, source: .open, expiry: .at(clock.now().addingTimeInterval(60)))
         #expect(table.liveGrant("a") === plaintext)
+        let generation = try #require(table.liveEntry("a")?.generation)
         clock.advance(by: 59)
         #expect(table.liveGrant("a") != nil)
         clock.advance(by: 1)
         #expect(table.liveGrant("a") == nil)
         #expect(plaintext.wiped)
         #expect(throws: SecureBytesError.wiped) { try plaintext.withUnsafeBytes { _ in } }
-        #expect(table.takeExpired() == [EndedGrant(fileID: "a", source: .open, leaseID: nil, reason: .expired)])
+        #expect(table.takeExpired() == [EndedGrant(fileID: "a", source: .open, leaseID: nil, reason: .expired, generation: generation)])
         #expect(table.takeExpired().isEmpty)
     }
 
@@ -111,7 +112,8 @@ import Testing
         let a = try bytes()
         table.add(fileID: "a", plaintext: a, source: .open, expiry: .at(until))
         table.add(fileID: "b", plaintext: try bytes(), source: .approve, expiry: .at(until))
-        #expect(table.end("a", reason: .updated) == [EndedGrant(fileID: "a", source: .open, leaseID: nil, reason: .updated)])
+        let generation = try #require(table.liveEntry("a")?.generation)
+        #expect(table.end("a", reason: .updated) == [EndedGrant(fileID: "a", source: .open, leaseID: nil, reason: .updated, generation: generation)])
         #expect(a.wiped)
         #expect(table.end("a", reason: .updated).isEmpty)
         table.add(fileID: "c", plaintext: try bytes(), source: .run, expiry: .lease(id: UUID(), cap: until))
@@ -129,6 +131,21 @@ import Testing
         #expect(ended.map(\.reason) == [.replaced])
         #expect(old.wiped && !new.wiped)
         #expect(table.info("a")?.source == .approve)
+    }
+
+    @Test func renewalWithTheSameStorageRetiresTheOldGeneration() throws {
+        let table = GrantTable(clock: clock)
+        let grant = NewGrant(fileID: "a", plaintext: try bytes(), source: .approve, expiry: .at(.distantFuture))
+        table.add([grant])
+        let first = try #require(table.liveEntry("a")?.generation)
+        let ended = table.add([grant])
+        let second = try #require(table.liveEntry("a")?.generation)
+        #expect(ended.map(\.generation) == [first])
+        #expect(first != second)
+        #expect(table.withLiveBytes("a", generation: first) { $0.count } == nil)
+        #expect(table.withLiveBytes("a", generation: second) { $0.count } == grant.plaintext.count)
+        table.endAll(reason: .lock)
+        #expect(grant.plaintext.wiped)
     }
 
     @Test func coolOff() {

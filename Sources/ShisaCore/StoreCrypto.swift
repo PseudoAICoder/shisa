@@ -392,7 +392,7 @@ public enum StoreCrypto {
         return key
     }
 
-    static func sealLocked(_ plaintext: some DataProtocol, using key: SymmetricKey, authenticating aad: Data) throws -> Data {
+    package static func sealLocked(_ plaintext: some DataProtocol, using key: SymmetricKey, authenticating aad: Data) throws -> Data {
         let scratch = try SecureBytes(count: plaintext.count)
         defer { scratch.wipe() }
         let nonce = AES.GCM.Nonce()
@@ -409,7 +409,7 @@ public enum StoreCrypto {
         }
     }
 
-    static func openLocked(_ combined: Data, using key: SymmetricKey, authenticating aad: Data, into output: SecureBytes) throws {
+    package static func openLocked(_ combined: Data, using key: SymmetricKey, authenticating aad: Data, into output: SecureBytes) throws {
         do {
             try Task.checkCancellation()
             guard combined.count == output.count + 28 else { throw StoreCryptoError.decryptionFailed }

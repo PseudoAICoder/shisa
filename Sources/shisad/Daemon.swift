@@ -318,7 +318,7 @@ final class Running: Sendable {
         )
         self.moduleChannel = moduleChannel
         grants.observeEnds { ended in
-            moduleChannel.broadcast(.grantsEnded(fileIDs: ended.map(\.fileID)))
+            moduleChannel.broadcast(.grantsEnded(fileIDs: ended.map(\.fileID)), revoked: ended.map(\.generation))
             events.report(ended: ended, path: { volume.catalog.displayPath(fileID: $0) })
         }
         grants.observeStarts { events.report(started: $0, path: { volume.catalog.displayPath(fileID: $0) }) }

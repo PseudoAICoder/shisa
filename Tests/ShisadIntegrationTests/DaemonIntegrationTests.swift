@@ -268,7 +268,8 @@ extension Integration {
         }
 
         @Test func upgradeWhileAnotherProcessHoldsTheFileRunsTheGate() async throws {
-            let vault = try TestVault.make(sizes: [116], config: quickConfig(window: 60, coolOff: 1))
+            let content = Data("second-process-content".utf8)
+            let vault = try TestVault.make(sizes: [content.count], config: quickConfig(window: 60, coolOff: 1)) { _ in content }
             try vault.requireServing()
             let file = vault.files[0]
             let holder = open(file.path, O_RDONLY | O_CLOEXEC)
@@ -278,6 +279,7 @@ extension Integration {
 
             let inWindow = try Command.run("/bin/cat", [file.path])
             #expect(inWindow.status == 0, "a second process inside the grant reads at once")
+            #expect(inWindow.stdout == String(decoding: content, as: UTF8.self))
             #expect(vault.auditCount(.prompt) == 1)
 
             #expect(try vault.run(["lock"]).status == 0)
@@ -293,8 +295,35 @@ extension Integration {
             try await Task.sleep(for: .seconds(1.5))
             let approved = try Command.run("/bin/cat", [file.path])
             #expect(approved.status == 0)
+            #expect(approved.stdout == String(decoding: content, as: UTF8.self))
             #expect(vault.auditCount(.prompt) == 3)
             #expect(PosixFile.preadError(holder, at: 0) == 0, "the new grant serves the held descriptor again")
+        }
+
+        @Test func concurrentReadsStopWhenTheGrantIsLocked() async throws {
+            let vault = try TestVault.make(sizes: [3389], config: quickConfig(window: 60))
+            try vault.requireServing()
+            let fd = open(vault.files[0].path, O_RDONLY | O_CLOEXEC)
+            try #require(fd >= 0, "open: \(errno)")
+            defer { close(fd) }
+            #expect(PosixFile.preadError(fd, at: 0) == 0)
+
+            async let reads = Harness.blocking {
+                DispatchQueue.concurrentPerform(iterations: 8) { _ in
+                    for _ in 0..<100 {
+                        let result = PosixFile.preadError(fd, at: 0)
+                        #expect(result == 0 || result == EACCES, "read error: \(result)")
+                    }
+                }
+            }
+            let lock = try vault.run(["lock"])
+            #expect(lock.status == 0, "\(lock.stderr)")
+            await reads
+            await Harness.blocking {
+                DispatchQueue.concurrentPerform(iterations: 8) { _ in
+                    #expect(PosixFile.preadError(fd, at: 0) == EACCES)
+                }
+            }
         }
 
         @Test func aModuleCrashIsMountedAgain() async throws {

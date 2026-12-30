@@ -2,19 +2,22 @@ import Foundation
 import FSKit
 import ShisaCore
 import ShisaFSProtocol
+import ShisaXPC
 
 final class ShisaItem: FSItem {
     let path: String
     let itemID: UInt64
+    let access: VolumeDataAccess.Item
 
-    init(path: String, itemID: UInt64) {
+    init(path: String, itemID: UInt64, access: VolumeDataAccess) {
         self.path = path
         self.itemID = itemID
+        self.access = VolumeDataAccess.Item(volume: access)
         super.init()
     }
 }
 
-/// The read-only vault volume (install spec 6.3). It holds no keys and keeps no file bytes: each call goes to
+/// The read-only vault volume (install spec 6.3). It holds no vault keys. Each call goes to
 /// `shisad`, which answers `lookup`, `getattr` and `enumerate` from its index, runs the gate for `open` and `upgrade`,
 /// and serves `read` only while the file's grant is live.
 final class ShisaVolume: FSVolume, FSVolume.Handler, FSVolume.PathConfOperations, FSVolume.DataCacheHandler, FSVolume.ReadWriteHandler,
@@ -28,13 +31,15 @@ final class ShisaVolume: FSVolume, FSVolume.Handler, FSVolume.PathConfOperations
         return name
     }()
 
-    private let root = ShisaItem(path: ModulePath.root, itemID: FSItem.Identifier.rootDirectory.rawValue)
+    private let access = VolumeDataAccess()
+    private let root: ShisaItem
     private let items: ModuleItemTable<ShisaItem>
     private var source: (any VolumeSource)!
 
     typealias SourceFactory = (@escaping @Sendable (ModuleEvent) -> Void, @escaping @Sendable () -> Void) -> any VolumeSource
 
     init(resource: URL, makeSource: SourceFactory) {
+        root = ShisaItem(path: ModulePath.root, itemID: FSItem.Identifier.rootDirectory.rawValue, access: access)
         items = ModuleItemTable(root: root, rootID: FSItem.Identifier.rootDirectory.rawValue, rootNode: Self.fallbackRootNode())
         super.init(volumeID: FSVolume.Identifier(uuid: VolumeIdentity.uuid(forResource: resource)), volumeName: FSFileName(string: ShisaVolume.volumeName))
         source = makeSource(
@@ -109,7 +114,7 @@ final class ShisaVolume: FSVolume, FSVolume.Handler, FSVolume.PathConfOperations
     }
 
     private func register(_ node: ModuleNode) -> (item: ShisaItem, id: UInt64) {
-        items.item(for: node) { ShisaItem(path: node.path, itemID: $0) }
+        items.item(for: node) { ShisaItem(path: node.path, itemID: $0, access: access) }
     }
 
     func mount(options: FSTaskOptions, replyHandler: @escaping ((any Error)?) -> Void) {
@@ -125,12 +130,17 @@ final class ShisaVolume: FSVolume, FSVolume.Handler, FSVolume.PathConfOperations
     }
 
     func activateVolume(options: FSTaskOptions, replyHandler: @escaping (FSActivateResult?, (any Error)?) -> Void) {
+        guard access.activate() else {
+            replyHandler(nil, posix(EIO))
+            return
+        }
         source.open()
         replyHandler(FSActivateResult(rootItem: root), nil)
     }
 
     /// FSKit still sends `close` calls after `unmount`. This is the last call for the volume, so its connection ends here.
     func deactivateVolume(options: FSDeactivateOptions, replyHandler: @escaping ((any Error)?) -> Void) {
+        access.deactivate()
         source.close()
         replyHandler(nil)
     }
@@ -155,7 +165,10 @@ final class ShisaVolume: FSVolume, FSVolume.Handler, FSVolume.PathConfOperations
     }
 
     func reclaimItem(_ item: FSItem, replyHandler: @escaping ((any Error)?) -> Void) {
-        if let item = item as? ShisaItem { items.forget(path: item.path) }
+        if let item = item as? ShisaItem {
+            access.invalidate([item.access])
+            items.forget(path: item.path)
+        }
         replyHandler(nil)
     }
 
@@ -295,18 +308,22 @@ final class ShisaVolume: FSVolume, FSVolume.Handler, FSVolume.PathConfOperations
     }
 
     private func gate(_ item: FSItem, kind: ModuleOpenKind, context: FSContext, completion: @escaping ((any Error)?) -> Void) {
-        guard let item = item as? ShisaItem else {
+        guard let item = item as? ShisaItem, let node = items.node(path: item.path) else {
             completion(posix(EIO))
             return
         }
-        if item === root || items.node(path: item.path)?.kind == .directory {
+        guard let request = item.access.beginRequest() else {
+            completion(posix(EACCES))
+            return
+        }
+        if node.kind == .directory {
             completion(nil)
             return
         }
         source.send(.open(path: item.path, caller: caller(context), write: false, kind: kind)) { [self] result in
             switch result.reply {
             case .opened:
-                completion(nil)
+                completion(request.complete { true } == true ? nil : posix(EACCES))
             case .failure(let code):
                 completion(posix(code))
             default:
@@ -319,14 +336,13 @@ final class ShisaVolume: FSVolume, FSVolume.Handler, FSVolume.PathConfOperations
     /// any process reach the module as `upgrade`, so each open passes the gate.
     private func downgrade(_ item: FSItem) {
         guard let item = item as? ShisaItem, items.node(path: item.path)?.kind == .file else { return }
-        if let error = setCacheState(for: item, cacheMode: .none, coherencyType: .noCache, action: .update) {
-            log.error("downgrade of \(item.path, privacy: .public) failed: \(String(describing: error), privacy: .public)")
-        }
+        setNoCache(for: item, action: .update)
     }
 
     func close(_ item: FSItem, context: FSContext, replyHandler: @escaping () -> Void) {
-        replyHandler()
+        defer { replyHandler() }
         guard let item = item as? ShisaItem, items.node(path: item.path)?.kind == .file else { return }
+        access.invalidate([item.access])
         source.send(.close(path: item.path, caller: caller(context))) { _ in }
     }
 
@@ -336,26 +352,55 @@ final class ShisaVolume: FSVolume, FSVolume.Handler, FSVolume.PathConfOperations
             replyHandler(nil, posix(EIO))
             return
         }
+        guard offset >= 0, length >= 0 else {
+            replyHandler(nil, posix(EINVAL))
+            return
+        }
+        guard let request = item.access.beginRequest() else {
+            replyHandler(nil, posix(EACCES))
+            return
+        }
         let wanted = min(length, buffer.length, ModuleWire.maxReadLength)
         source.send(.read(path: item.path, offset: Int64(offset), length: wanted)) { [self] result in
-            switch result.reply {
-            case .bytes(let count):
-                var bytes = result.bytes ?? Data()
-                let copied = min(count, bytes.count, wanted)
-                if copied > 0 {
-                    buffer.withUnsafeMutableBytes { destination in
-                        bytes.copyBytes(to: destination.bindMemory(to: UInt8.self), from: 0..<copied)
-                    }
-                }
-                bytes.resetBytes(in: 0..<bytes.count)
-                let node = items.node(path: item.path) ?? ModuleNode(path: item.path, kind: .file, fileID: nil, size: 0, permissions: 0o400,
-                                                                     linkCount: 1, modified: 0)
-                replyHandler(FSReadFileResult(bytesRead: copied, itemAttributes: attributes(of: node, id: item.itemID)), nil)
-            case .failure(let code):
-                replyHandler(nil, posix(code))
-            default:
-                replyHandler(nil, posix(EACCES))
+            do {
+                let response = try readResult(result, for: item, request: request, wanted: wanted, into: buffer)
+                replyHandler(response, nil)
+            } catch {
+                replyHandler(nil, error)
             }
+        }
+    }
+
+    private func readResult(_ result: ModuleAnswer, for item: ShisaItem, request: VolumeDataAccess.Request, wanted: Int,
+                            into buffer: FSMutableFileDataBuffer) throws -> FSReadFileResult {
+        defer { result.bytes?.wipe() }
+        switch result.reply {
+        case .bytes(let count):
+            guard let bytes = result.bytes, count >= 0, count <= wanted, count == bytes.count else { throw posix(EIO) }
+            let node = items.node(path: item.path) ?? ModuleNode(path: item.path, kind: .file, fileID: nil, size: 0, permissions: 0o400,
+                                                                 linkCount: 1, modified: 0)
+            guard let response = FSReadFileResult(bytesRead: count, itemAttributes: attributes(of: node, id: item.itemID))
+            else { throw posix(EIO) }
+            do {
+                guard let response = try request.complete({
+                    if count > 0 {
+                        try bytes.withUnsafeBytes { source in
+                            try buffer.withUnsafeMutableBytes { destination in
+                                guard destination.count >= count else { throw posix(EIO) }
+                                UnsafeMutableRawBufferPointer(rebasing: destination[..<count]).copyMemory(from: source)
+                            }
+                        }
+                    }
+                    return response
+                }) else { throw posix(EACCES) }
+                return response
+            } catch is SecureBytesError {
+                throw posix(EIO)
+            }
+        case .failure(let code):
+            throw posix(code)
+        default:
+            throw posix(EACCES)
         }
     }
 
@@ -366,11 +411,14 @@ final class ShisaVolume: FSVolume, FSVolume.Handler, FSVolume.PathConfOperations
     private func handle(_ event: ModuleEvent) {
         switch event {
         case .grantsEnded(let fileIDs):
-            revoke(items.revokeTargets(fileIDs: fileIDs))
+            let targets = items.revokeTargets(fileIDs: fileIDs)
+            access.invalidate(targets.map(\.access))
+            revoke(targets)
         }
     }
 
     private func revokeAllFiles() {
+        access.invalidateAll()
         revoke(items.fileItems())
     }
 
@@ -378,9 +426,16 @@ final class ShisaVolume: FSVolume, FSVolume.Handler, FSVolume.PathConfOperations
     /// answers them with `EACCES` once the grant ended.
     private func revoke(_ targets: [ShisaItem]) {
         for item in targets {
-            if let error = setCacheState(for: item, cacheMode: .none, coherencyType: .noCache, action: .revoke) {
-                log.error("revoke of \(item.path, privacy: .public) failed: \(String(describing: error), privacy: .public)")
-            }
+            setNoCache(for: item, action: .revoke)
+        }
+    }
+
+    private func setNoCache(for item: ShisaItem, action: FSVolume.KernelCacheCoherencyAction) {
+        if let error = access.applyCacheChange({
+            setCacheState(for: item, cacheMode: .none, coherencyType: .noCache, action: action)
+        }) {
+            source.close()
+            log.error("cache state change \(action.rawValue) for \(item.path, privacy: .public) failed: \(String(describing: error), privacy: .public)")
         }
     }
 }

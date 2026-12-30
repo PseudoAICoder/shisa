@@ -43,8 +43,13 @@ public enum GateDecision: Equatable, Sendable {
 /// `open` blocks its calling thread (one that serves a module request) in `hold` mode but never holds a lock while waiting,
 /// so other callbacks keep answering.
 public final class Gate: Sendable {
+    enum Authorization {
+        case granted(UUID)
+        case refused(GateRefusal)
+    }
+
     enum PromptResult: Sendable {
-        case approved
+        case approved(UUID)
         case denied
         case timedOut
         case failed
@@ -134,6 +139,13 @@ public final class Gate: Sendable {
     /// times out, or `queueWait` seconds pass before the prompt starts. `companions` is read when the
     /// prompt starts: the files that the same approval unlocks with `file`.
     public func open(_ file: FileRef, callerUID: uid_t, companions: @escaping @Sendable () -> Companions = { .none }) -> GateDecision {
+        switch authorize(file, callerUID: callerUID, companions: companions) {
+        case .granted: .granted
+        case .refused(let reason): .refused(reason)
+        }
+    }
+
+    func authorize(_ file: FileRef, callerUID: uid_t, companions: @escaping @Sendable () -> Companions) -> Authorization {
         guard callerUID == ownerUID else {
             audit?.record(.foreignUIDReject, file: file.path, ["uid": .number(Double(callerUID))])
             return .refused(.foreignUID)
@@ -141,14 +153,14 @@ public final class Gate: Sendable {
         if state.withLock({ $0.shuttingDown }) {
             return .refused(.shuttingDown)
         }
-        let grant = grants.info(file.id)
+        let grant = grants.liveEntry(file.id)
         if grant?.endOnLock != false && unlocker.screenLocked {
             audit?.record(.denied, file: file.path, ["result": .string("screen_lock")])
             return .refused(.denied)
         }
-        if grant != nil {
+        if let grant {
             audit?.record(.openServed, file: file.path)
-            return .granted
+            return .granted(grant.generation)
         }
         if grants.inCoolOff(file.id) {
             audit?.record(.cooloffReject, file: file.path)
@@ -195,7 +207,7 @@ public final class Gate: Sendable {
         }
     }
 
-    private func wait(_ waiter: Waiter, for file: FileRef) -> GateDecision {
+    private func wait(_ waiter: Waiter, for file: FileRef) -> Authorization {
         while true {
             let status = waiter.status.withLock { $0 }
             if let result = status.result {
@@ -232,11 +244,11 @@ public final class Gate: Sendable {
         }
     }
 
-    private func decision(for result: PromptResult, file: FileRef) -> GateDecision {
+    private func decision(for result: PromptResult, file: FileRef) -> Authorization {
         switch result {
-        case .approved:
+        case .approved(let generation):
             audit?.record(.openServed, file: file.path)
-            return .granted
+            return .granted(generation)
         case .denied: return .refused(.denied)
         case .timedOut: return .refused(.timedOut)
         case .failed: return .refused(.failed)
@@ -260,13 +272,13 @@ public final class Gate: Sendable {
     private func serveApprovedOpens(_ state: inout State) {
         let now = DispatchTime.now()
         state.queue.removeAll { fileID in
-            guard grants.liveGrant(fileID) != nil, let pending = state.pending.removeValue(forKey: fileID) else { return false }
+            guard let grant = grants.liveEntry(fileID), let pending = state.pending.removeValue(forKey: fileID) else { return false }
             for waiter in pending.waiters {
                 if waiter.deadline <= now {
                     audit?.record(.timeout, file: pending.file.path, ["queued": .bool(true)])
                     waiter.update { $0.result = .timedOut }
                 } else {
-                    waiter.update { $0.result = .approved }
+                    waiter.update { $0.result = .approved(grant.generation) }
                 }
             }
             return true
@@ -298,8 +310,8 @@ public final class Gate: Sendable {
     private func runPrompt(_ pending: Pending, settings: GateSettings) async {
         let file = pending.file
         let result: PromptResult
-        if grants.liveGrant(file.id) != nil {
-            result = markStarted(pending) ? .approved : .timedOut
+        if let grant = grants.liveEntry(file.id) {
+            result = markStarted(pending) ? .approved(grant.generation) : .timedOut
         } else {
             let all = pending.companions()
             let companions = all.removing(Set(all.files.map(\.id).filter { grants.liveGrant($0) != nil }))
@@ -371,7 +383,8 @@ public final class Gate: Sendable {
                 for grant in unlocked { grant.plaintext.wipe() }
                 return .timedOut
             }
-            grants.add(unlocked)
+            let generation = UUID()
+            grants.install(unlocked, firstGeneration: generation)
             audit?.record(.approved, file: file.path, ["seconds": .number(seconds)])
             for companion in added {
                 audit?.record(.approved, file: companion.path, with.merging(["seconds": .number(seconds)]) { $1 })
@@ -379,7 +392,7 @@ public final class Gate: Sendable {
             if settings.mode == .retry {
                 events?.report(.approvedForRetry(file, windowSeconds: Int(seconds.rounded())))
             }
-            return .approved
+            return .approved(generation)
         case .refused(.screenLocked):
             audit?.record(.denied, file: file.path, ["result": .string("screen_lock")])
             return .denied
