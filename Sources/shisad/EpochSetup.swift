@@ -21,7 +21,7 @@ enum EpochSetup {
             context.handler.replace(UnavailableHandler(.starting, checks: context.handler.checks))
         }
         do {
-            try Running.checkedSecrets {
+            try VaultStartup.checkedSecrets {
                 let result: Result<Void, any Error> = MainRunLoop.run {
                     Result { try waitFor { try await startup.prepare() } }
                 }

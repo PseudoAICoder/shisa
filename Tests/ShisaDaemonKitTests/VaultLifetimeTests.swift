@@ -10,7 +10,7 @@ import Testing
 @Suite struct VaultLifetimeTests {
     @Test func unavailableHardwareKeepsVaultClosedWithoutRecoveryAdvice() throws {
         let failure = try #require(throws: RuntimeCheckFailure.self) {
-            try Running.checkedSecrets { throw DeviceKeyError.integrityKeyUnavailable }
+            try VaultStartup.checkedSecrets { throw DeviceKeyError.integrityKeyUnavailable }
         }
         #expect(failure.check.blocksMount)
         #expect(failure.check.fix?.contains("restart Shisa") == true)
@@ -18,12 +18,12 @@ import Testing
 
     @Test func failedKeychainOperationDoesNotImplyCorruption() throws {
         let retry = try #require(throws: RuntimeCheckFailure.self) {
-            try Running.checkedSecrets { throw SecretItemError.unexpected(status: -25291) }
+            try VaultStartup.checkedSecrets { throw SecretItemError.unexpected(status: -25291) }
         }
         #expect(retry.check == RuntimeChecks.keychainUnavailable)
         #expect(retry.check.blocksMount)
         let damaged = try #require(throws: RuntimeCheckFailure.self) {
-            try Running.checkedSecrets { throw SecretItemError.malformed(service: "test", account: "test") }
+            try VaultStartup.checkedSecrets { throw SecretItemError.malformed(service: "test", account: "test") }
         }
         #expect(damaged.check != retry.check)
         #expect(damaged.check.blocksMount)
@@ -53,7 +53,7 @@ import Testing
         weak var grants: GrantTable?
         weak var previous: ControlHandler?
         do {
-            let running = try Running(context, module: FSKitModule(paths: paths))
+            let running = try VaultSession(context, module: FSKitModule(paths: paths))
             handler.replace(running.controlHandler)
             if startWatchers {
                 running.folderWatcher.start()
