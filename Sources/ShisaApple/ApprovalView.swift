@@ -68,9 +68,12 @@ struct ApprovalView: View {
                         Text(SettingsDial.Unit.seconds.description(seconds)).monospacedDigit()
                         SettingsDial(title: "Access time", unit: .seconds, value: seconds,
                                      defaultValue: min(initial, presentation.maximumSeconds), savedValue: nil,
-                                     maximum: presentation.maximumSeconds, group: dials, change: select)
-                            .frame(width: 120, height: 28)
-                            .help("Drag left or right to change the time for this approval only.")
+                                     maximum: presentation.maximumSeconds, group: dials) { value in
+                            guard (selection ?? initial) <= presentation.maximumSeconds else { return }
+                            select(value)
+                        }
+                        .frame(width: 120, height: 28)
+                        .help("Drag left or right to change the time for this approval only.")
                     }
                 }
             }

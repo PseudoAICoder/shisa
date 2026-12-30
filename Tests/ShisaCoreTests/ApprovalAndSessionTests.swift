@@ -211,7 +211,7 @@ final class RecordingReporter: EventReporter {
         #expect(fixture.gate.open(entry, callerUID: getuid()) == .refused(.awaitingApproval))
         var decision = GateDecision.refused(.awaitingApproval)
         let deadline = Date().addingTimeInterval(5)
-        while decision == .refused(.awaitingApproval), Date() < deadline {
+        while decision == .refused(.awaitingApproval) || reporter.drafts.isEmpty, Date() < deadline {
             try await Task.sleep(for: .milliseconds(100))
             decision = fixture.gate.open(entry, callerUID: getuid())
         }
