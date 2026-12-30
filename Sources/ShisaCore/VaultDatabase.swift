@@ -250,8 +250,7 @@ public final class VaultDatabase: Sendable {
         do {
             try Self.wrap { try Self.checkpoint(connection) }
         } catch {
-            guard let session else { throw error }
-            session.checkpointFailed(error)
+            session?.checkpointFailed(error)
         }
         return value
     }

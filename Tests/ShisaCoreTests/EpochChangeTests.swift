@@ -1,5 +1,6 @@
 import CryptoKit
 import Foundation
+import SQLite3
 import Synchronization
 import Testing
 @testable import ShisaCore
@@ -413,6 +414,30 @@ private final class EpochRig {
         try rig.expectOldStateOpens()
         #expect(try rig.rowCount() == 5)
         #expect(rig.oldItems.count == 3)
+    }
+
+    @Test func busyCheckpointDoesNotSkipVerificationOrRevert() async throws {
+        let rig = try EpochRig()
+        let reader = try SQLiteConnection(url: rig.database, mode: .readWrite)
+        defer { reader.close() }
+        try reader.execute("BEGIN; SELECT * FROM meta")
+
+        var change = rig.change()
+        change.corruptAfterCommit = { _ in throw InjectedFailure() }
+        let refusal = await #expect(throws: EpochRefusal.self) { try await change.run() }
+        #expect(refusal?.check.detail.contains("put back to epoch 1") == true)
+        #expect(rig.auditSteps().contains { $0 == ("commit", "reverted") })
+        try rig.expectOldStateOpens()
+
+        try await rig.change().run()
+        let writer = try SQLiteConnection(url: rig.database, mode: .readWrite)
+        defer { writer.close() }
+        try writer.execute("SELECT * FROM meta")
+        let error = #expect(throws: SQLiteError.self) { try VaultDatabase.checkpoint(writer) }
+        #expect(error?.code == SQLITE_BUSY)
+        try reader.execute("ROLLBACK")
+        try VaultDatabase.checkpoint(writer)
+        try rig.expectNewStateOpens()
     }
 
     @Test func aFailedCheckAfterTheCommitPutsTheStoreBack() async throws {
