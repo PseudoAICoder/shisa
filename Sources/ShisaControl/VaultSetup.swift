@@ -338,16 +338,20 @@ package struct UnavailableHandler: ControlRequestHandling {
         self.nativeCheck = nativeCheck
     }
 
+    private var report: StatusReport {
+        var result = StatusReport(closed: vault, checks: checks)
+        result.nativeCheck = nativeCheck
+        return result
+    }
+
     package func handle(_ request: ControlRequest, peer: any ControlPeer) {
         switch request {
         case .lock:
             peer.send(.ok)
         case .status:
-            var report = StatusReport(closed: vault, checks: checks)
-            report.nativeCheck = nativeCheck
             peer.send(.status(report))
         default:
-            guard let refusal = vault.refusal else { return }
+            guard let refusal = report.clientRefusal else { return }
             peer.send(.error(code: refusal.code, message: refusal.message, check: vault.check?.reference))
         }
     }

@@ -25,14 +25,6 @@ public struct Catalog: Equatable, Sendable {
     }
 }
 
-extension StatusReport {
-    var clientRefusal: (code: ControlErrorCode, message: String)? {
-        guard let refusal = vault.refusal else { return nil }
-        guard let nativeCheck, nativeCheck.blocksMount, nativeCheck.result == vault.check else { return refusal }
-        return (refusal.code, [nativeCheck.detail, nativeCheck.fix].compactMap { $0 }.joined(separator: " "))
-    }
-}
-
 extension ControlClient {
     public func receive() throws -> ControlResponse { try receive(timeout: nil) }
 

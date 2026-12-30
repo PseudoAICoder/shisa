@@ -74,7 +74,7 @@ struct StatusCommand: VaultCommand {
         if json {
             let report = result.value.report
             Console.out(JSONOutput.text(StatusOutput(report: report, items: result.value.items)))
-            if let refusal = report.vault.refusal {
+            if let refusal = report.clientRefusal {
                 throw ClientError(code: refusal.code, message: refusal.message, check: report.vault.check?.reference)
             }
             return

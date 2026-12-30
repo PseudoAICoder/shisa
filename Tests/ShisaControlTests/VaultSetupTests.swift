@@ -331,6 +331,15 @@ private func mode(_ url: URL) throws -> Int {
         #expect(try fixture.factory.secrets.deviceKeyBlobs().mlkem != Data([1]))
     }
 
+    @Test func unavailableIncludesRepairAdviceForOrdinaryCommandsAndStatus() {
+        let check = RuntimeCheck(id: .installLocation, outcome: .doNotMount, detail: "Bad location.", fix: "Reinstall Shisa.")
+        let handler = UnavailableHandler(.closed(check), nativeCheck: check)
+        let peer = FakePeer()
+        handler.handle(.status, peer: peer)
+        handler.handle(.initialize(replaceKeys: false), peer: peer)
+        #expect(peer.sent.map { $0.refusal?.message } == Array(repeating: "Bad location. Reinstall Shisa.", count: 2))
+    }
+
     @Test func unavailableAnswersEverythingButLockWithItsMessage() {
         let handler = UnavailableHandler(.locked)
         let peer = FakePeer()
