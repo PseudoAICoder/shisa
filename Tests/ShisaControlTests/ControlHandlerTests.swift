@@ -296,6 +296,7 @@ import Testing
         let rig = try ControlRig()
         let content = sampleContent(25)
         let entry = try await rig.setUpProtected("a", content)
+        rig.unlocker.set(.approveFor(5))
         let peer = FakePeer()
         let finished = Mutex(false)
         let thread = Thread {
@@ -314,6 +315,7 @@ import Testing
         #expect(infos.count == 1)
         #expect(infos[0].source == .run)
         #expect(infos[0].leaseID != nil)
+        #expect(infos[0].until > Date().addingTimeInterval(900))
         #expect(rig.lastRequest?.reason == .run(commandLine: ["sh", "-c", "cat"], endOnLock: false))
         #expect(rig.liveContent(entry) == content)
         #expect(!finished.withLock { $0 })

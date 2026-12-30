@@ -69,7 +69,7 @@ final class GateFixture {
     }
 
     init(step: ScriptedApprover.Step = .approve, settings: GateSettings, coolOff: Int = 30, sizes: [Int] = [116, 3389],
-         events: (any EventReporter)? = nil, sharedPromptQueue: Bool = false,
+         events: (any EventReporter)? = nil, accessSeconds: Int? = nil, sharedPromptQueue: Bool = false,
          isScreenLocked: @escaping @Sendable () -> Bool = { false }) throws {
         home = try TempHome()
         let vault = try TestVault(paths: home.paths)
@@ -89,7 +89,7 @@ final class GateFixture {
             contents[added.file.id] = content
         }
         let database = vault.database
-        let direct = ApproverUnlocker(approver: approver, deviceKey: keys.device)
+        let direct = ApproverUnlocker(approver: approver, deviceKey: keys.device, accessSeconds: accessSeconds)
         let unlocker: any Unlocker = sharedPromptQueue ? SerialUnlocker(direct, isScreenLocked: isScreenLocked) : direct
         self.unlocker = unlocker
         gate = Gate(grants: grants, unlocker: unlocker, audit: audit,

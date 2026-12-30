@@ -20,6 +20,11 @@ struct ApprovalView: View {
     @State var selection: Int? = nil
     @State private var dials = SettingsDialGroup()
 
+    private func select(_ seconds: Int) {
+        selection = seconds
+        changeSeconds(seconds)
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             HStack(spacing: 12) {
@@ -53,14 +58,20 @@ struct ApprovalView: View {
                 HStack(spacing: 12) {
                     Text("Access time").fontWeight(.medium)
                     Spacer()
-                    Text(SettingsDial.Unit.seconds.description(seconds)).monospacedDigit()
-                    SettingsDial(title: "Access time", unit: .seconds, value: seconds, defaultValue: initial,
-                                 savedValue: nil, maximum: presentation.maximumSeconds, group: dials) { value in
-                        selection = value
-                        changeSeconds(value)
+                    if seconds > presentation.maximumSeconds {
+                        Text(PromptText.duration(seconds: seconds))
+                        Button("Shorten to 15 min") { select(presentation.maximumSeconds) }
+                    } else {
+                        if initial > presentation.maximumSeconds {
+                            Button("Restore") { select(initial) }
+                        }
+                        Text(SettingsDial.Unit.seconds.description(seconds)).monospacedDigit()
+                        SettingsDial(title: "Access time", unit: .seconds, value: seconds,
+                                     defaultValue: min(initial, presentation.maximumSeconds), savedValue: nil,
+                                     maximum: presentation.maximumSeconds, group: dials, change: select)
+                            .frame(width: 120, height: 28)
+                            .help("Drag left or right to change the time for this approval only.")
                     }
-                    .frame(width: 120, height: 28)
-                    .help("Drag left or right to change the time for this approval only.")
                 }
             }
             if let warning = presentation.warning {

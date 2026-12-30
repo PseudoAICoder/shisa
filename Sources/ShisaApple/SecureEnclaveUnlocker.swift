@@ -44,7 +44,8 @@ public struct SecureEnclaveUnlocker: QueuingUnlocker {
             return .refused(Task.isCancelled ? .cancelled : result)
         }
         do {
-            let seconds = await context.selectedSeconds ?? presentation.accessSeconds
+            let selected = await context.selectedSeconds
+            let seconds = selected == presentation.accessSeconds ? nil : selected
             return .approved(try SecureEnclaveSession(device: device, context: context, accessSeconds: seconds))
         } catch {
             context.invalidate()

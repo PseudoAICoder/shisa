@@ -105,9 +105,9 @@ public struct ApproverUnlocker: Unlocker {
     let approver: any Approver
     let session: SoftwareKeySession
 
-    public init(approver: any Approver, deviceKey: SoftwareDeviceKey) {
+    public init(approver: any Approver, deviceKey: SoftwareDeviceKey, accessSeconds: Int? = nil) {
         self.approver = approver
-        self.session = SoftwareKeySession(key: deviceKey)
+        self.session = SoftwareKeySession(key: deviceKey, accessSeconds: accessSeconds)
     }
 
     public func unlock(_ request: ApprovalRequest) async -> UnlockOutcome {

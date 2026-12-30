@@ -25,6 +25,9 @@ struct ApprovalPresentationTests {
         if case .run = reason {
             #expect(presentation.detail.contains("1 hour 1 minute 1 second"))
             #expect(presentation.accessSeconds == nil)
+        } else if case .approve = reason {
+            #expect(presentation.accessSeconds == 3661)
+            #expect(presentation.maximumSeconds == 900)
         } else {
             #expect(presentation.accessSeconds == 900)
         }
@@ -42,6 +45,8 @@ struct ApprovalPresentationTests {
 
     @Test func accessTimeUsesTheRequestAndRespectsTheConfiguredLimit() {
         #expect(presentation(.open, seconds: 1).accessSeconds == 1)
+        let open = ApprovalRequest(files: [Self.first], reason: .open, requestedSeconds: 60, created: Date())
+        #expect(PromptText.reason(for: open, accessSeconds: 1).hasSuffix("for 1 second"))
         #expect(presentation(.approve(), seconds: 75).accessSeconds == 75)
         #expect(presentation(.unprotect).accessSeconds == nil)
         let request = ApprovalRequest(files: [Self.first], reason: .approve(), requestedSeconds: 60,

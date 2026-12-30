@@ -10,7 +10,9 @@ public enum PromptText {
     public static func reason(for request: ApprovalRequest, accessSeconds: Int?) -> String {
         switch request.reason {
         case .open:
-            return "unlock \(withCompanions(request.files, request.companions)) for a program that is opening it"
+            let subject = withCompanions(request.files, request.companions)
+            if let accessSeconds { return "unlock \(subject) for \(duration(seconds: accessSeconds))" }
+            return "unlock \(subject) for a program that is opening it"
         case .approve:
             let subject = request.files.count == 1
                 ? withCompanions(request.files, request.companions)
@@ -163,7 +165,7 @@ public enum PromptText {
         return clean(String(name))
     }
 
-    static func duration(seconds: Int) -> String {
+    package static func duration(seconds: Int) -> String {
         let total = max(seconds, 0)
         let parts = [(total / 3600, "hour"), (total % 3600 / 60, "minute"), (total % 60, "second")]
             .filter { $0.0 > 0 }

@@ -346,11 +346,10 @@ public final class Gate: Sendable {
         switch outcome {
         case .approved(let session):
             let seconds = session.accessSeconds.map { Double(min(Config.maxWindowSeconds, max(1, $0))) } ?? settings.window
-            let until = clock.now().addingTimeInterval(seconds)
-            var unlocked: [NewGrant] = []
+            var unlocked: [(id: String, plaintext: SecureBytes)] = []
             do {
                 let plaintext = try session.decrypt(loadDocument(file.id), expectedID: file.id)
-                unlocked.append(NewGrant(fileID: file.id, plaintext: plaintext, source: .open, expiry: .at(until)))
+                unlocked.append((file.id, plaintext))
             } catch {
                 grants.recordDenial(file.id)
                 audit?.record(.denied, file: file.path, ["result": .string("failed"), "error": .string(Self.describe(error))])
@@ -360,14 +359,15 @@ public final class Gate: Sendable {
             for companion in companions where grants.liveGrant(companion.id) == nil {
                 do {
                     let plaintext = try session.decrypt(loadDocument(companion.id), expectedID: companion.id)
-                    unlocked.append(NewGrant(fileID: companion.id, plaintext: plaintext, source: .open, expiry: .at(until)))
+                    unlocked.append((companion.id, plaintext))
                     added.append(companion)
                 } catch {
                     audit?.record(.denied, file: companion.path,
                                   with.merging(["result": .string("failed"), "error": .string(Self.describe(error))]) { $1 })
                 }
             }
-            grants.add(unlocked)
+            let until = clock.now().addingTimeInterval(seconds)
+            grants.add(unlocked.map { NewGrant(fileID: $0.id, plaintext: $0.plaintext, source: .open, expiry: .at(until)) })
             audit?.record(.approved, file: file.path, ["seconds": .number(seconds)])
             for companion in added {
                 audit?.record(.approved, file: companion.path, with.merging(["seconds": .number(seconds)]) { $1 })

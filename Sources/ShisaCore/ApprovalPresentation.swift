@@ -25,9 +25,10 @@ public struct ApprovalPresentation: Sendable {
         self.sections = sections
     }
 
-    private mutating func setAccessTime(_ request: ApprovalRequest) {
-        maximumSeconds = min(Config.maxWindowSeconds, max(1, request.maximumSeconds ?? Config.maxWindowSeconds))
-        accessSeconds = min(maximumSeconds, max(1, request.requestedSeconds))
+    private mutating func setAccessTime(_ request: ApprovalRequest, limit: Int) {
+        let cap = min(limit, max(1, request.maximumSeconds ?? limit))
+        maximumSeconds = min(Config.maxWindowSeconds, cap)
+        accessSeconds = min(cap, max(1, request.requestedSeconds))
     }
 
     public init(request: ApprovalRequest) {
@@ -56,12 +57,12 @@ public struct ApprovalPresentation: Sendable {
             self = presentation("Unlock \(accessCount) for a program?",
                                 "A program tried to open a protected file.",
                                 warning: accessWarning, sections: requestedFiles)
-            setAccessTime(request)
+            setAccessTime(request, limit: Config.maxWindowSeconds)
         case .approve(let endOnLock):
             self = presentation("Unlock \(accessCount)?",
                                 Self.lockPolicy(endOnLock ?? true),
                                 warning: accessWarning, sections: requestedFiles)
-            setAccessTime(request)
+            setAccessTime(request, limit: Config.maxCapSeconds)
         case .run(let commandLine, let endOnLock):
             self = presentation("Unlock \(accessCount) for a command?",
                                 "Access lasts until the command ends, for up to \(duration). " + Self.lockPolicy(endOnLock ?? false),
