@@ -41,13 +41,17 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
+      - name: Resolve locked Swift packages before tracing
+        if: matrix.language == 'swift'
+        run: swift package --force-resolved-versions resolve
       - uses: github/codeql-action/init@v4
         with:
           languages: ${{ matrix.language }}
           build-mode: ${{ matrix.build }}
       - name: Build Swift with the macOS 27 SDK
         if: matrix.language == 'swift'
-        run: swift build --build-tests
+        # https://github.com/cbusillo/context-panel/issues/699
+        run: swift build --build-tests --force-resolved-versions --disable-sandbox
       - uses: github/codeql-action/analyze@v4
         with:
           category: /language:${{ matrix.language }}
