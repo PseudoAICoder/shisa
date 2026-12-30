@@ -107,13 +107,19 @@ public struct KeychainItemStore: SecretItemStore {
             throw SecretItemError.notFound(service: service, account: account)
         }
         let envelope = IntegrityKeyEnvelope.secureEnclave(group: accessGroup, service: service)
-        try envelope.upgrade(&item, matching: key) { wrapped in
+        try Self.upgrade(&item, matching: key, envelope: envelope, update: { wrapped in
             let query = baseQuery(service: service, account: account)
-            let status = SecItemUpdate(query as CFDictionary, [kSecValueData as String: wrapped] as CFDictionary)
-            try Self.check(status, service: service, account: account)
-            guard var saved = try read(service: service, account: account),
-                  try envelope.load(&saved) == key, saved == wrapped else {
-                throw SecretItemError.malformed(service: service, account: account)
+            return SecItemUpdate(query as CFDictionary, [kSecValueData as String: wrapped] as CFDictionary)
+        }, readBack: { try read(service: service, account: account) })
+    }
+
+    static func upgrade(_ item: inout Data, matching key: SymmetricKey, envelope: IntegrityKeyEnvelope,
+                        update: (Data) -> OSStatus, readBack: () throws -> Data?) throws {
+        let account = SecretItemNames.integrityAccount
+        try envelope.upgrade(&item, matching: key) { wrapped in
+            try check(update(wrapped), service: envelope.service, account: account)
+            guard var saved = try readBack(), try envelope.load(&saved) == key, saved == wrapped else {
+                throw SecretItemError.malformed(service: envelope.service, account: account)
             }
         }
     }

@@ -26,6 +26,7 @@ public final class VaultVolume: Sendable {
     struct Target: Sendable {
         let fileID: String?
         let generation: UUID
+        var endOnLock = true
     }
 
     struct Handles {
@@ -107,7 +108,12 @@ public final class VaultVolume: Sendable {
         openWithGeneration(path: path, flags: flags, callerUID: callerUID).map { $0.handle }
     }
 
-    func openWithGeneration(path: String, flags: Int32, callerUID: uid_t) -> Result<(handle: UInt64, generation: UUID), Errno> {
+    func cancelAbandonedOpens() {
+        gate.cancelAbandonedOpens()
+    }
+
+    func openWithGeneration(path: String, flags: Int32, callerUID: uid_t,
+                            canPrompt: @escaping @Sendable () -> Bool = { true }) -> Result<(handle: UInt64, generation: UUID), Errno> {
         let epoch = grants.approvalEpoch
         let target: Target
         let readOnly = flags & O_ACCMODE == O_RDONLY && flags & (O_TRUNC | O_CREAT | O_APPEND) == 0
@@ -122,11 +128,12 @@ public final class VaultVolume: Sendable {
         case .file(let link, let file):
             guard readOnly else { return .failure(.readOnlyFileSystem) }
             let reference = FileRef(id: file.id, path: locator.currentPath(link, name: file.name), groups: file.groups)
-            let decision = gate.authorize(reference, callerUID: callerUID, epoch: epoch) { [self] in companions(of: file.id) }
-            guard case .granted(let generation) = decision, grants.liveEntry(file.id)?.generation == generation else {
+            let decision = gate.authorize(reference, callerUID: callerUID, epoch: epoch, canPrompt: canPrompt) { [self] in companions(of: file.id) }
+            guard case .granted(let generation) = decision, let grant = grants.liveEntry(file.id),
+                  grant.generation == generation else {
                 return .failure(.permissionDenied)
             }
-            target = Target(fileID: file.id, generation: generation)
+            target = Target(fileID: file.id, generation: generation, endOnLock: grant.endOnLock)
         }
         return handles.withLock { $0.insert(target) }.map { ($0, target.generation) }
     }
@@ -171,6 +178,7 @@ public final class VaultVolume: Sendable {
 
         guard let id = target.fileID else { return send(UnsafeRawBufferPointer(start: nil, count: 0)) }
         return grants.withLiveBytes(id, generation: target.generation) { content in
+            guard !target.endOnLock || !gate.screenLocked else { return .failure(.permissionDenied) }
             let start = min(offset, content.count)
             let end = start + min(length, content.count - start)
             return send(UnsafeRawBufferPointer(rebasing: content[start..<end]))

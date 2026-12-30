@@ -12,7 +12,7 @@ public final class ModuleSession: Sendable {
     private struct State {
         var ended = false
         var handles: [String: OpenItem] = [:]
-        var pending: [String: UUID] = [:]
+        var pending: [String: PendingOpens<UUID>] = [:]
     }
 
     private let state = Mutex(State())
@@ -23,19 +23,24 @@ public final class ModuleSession: Sendable {
         state.withLock { state in
             guard !state.ended else { return nil }
             let ticket = UUID()
-            state.pending[path] = ticket
+            state.pending[path, default: PendingOpens()].begin(ticket)
             return ticket
         }
     }
 
     func isPending(_ path: String, ticket: UUID) -> Bool {
-        state.withLock { $0.pending[path] == ticket }
+        state.withLock { $0.pending[path]?.contains(ticket) == true }
+    }
+
+    func canPrompt(_ path: String, ticket: UUID) -> Bool {
+        state.withLock { $0.pending[path]?.canPrompt(ticket) == true }
     }
 
     func finishOpen(_ path: String, ticket: UUID, item: OpenItem?) -> Result<UInt64?, Errno> {
         state.withLock { state in
-            guard state.pending[path] == ticket else { return .failure(Errno(rawValue: ECANCELED)) }
-            state.pending[path] = nil
+            let result = state.pending[path]?.finish(ticket, grant: item?.generation)
+            if state.pending[path]?.isEmpty == true { state.pending[path] = nil }
+            guard result == .accepted else { return .failure(Errno(rawValue: ECANCELED)) }
             guard let item else { return .success(nil) }
             if state.handles[path]?.generation == item.generation { return .success(item.handle) }
             return .success(state.handles.updateValue(item, forKey: path)?.handle)
@@ -113,6 +118,7 @@ public final class ModuleService: Sendable {
                 return read(path, offset: offset, length: length, session: session, expectedGeneration: expectedGeneration, deliver: deliver)
             case .close(let path, let caller):
                 if let handle = session.take(path) { volume.release(handle: handle) }
+                volume.cancelAbandonedOpens()
                 if let fileID = fileID(path) {
                     audit?.record(.close, file: volume.catalog.displayPath(fileID: fileID), ["uid": .number(Double(caller.realUID))])
                 }
@@ -124,6 +130,7 @@ public final class ModuleService: Sendable {
     /// Releases every item of a module connection that went away.
     public func end(_ session: ModuleSession) {
         for handle in session.takeAll() { volume.release(handle: handle) }
+        volume.cancelAbandonedOpens()
     }
 
     /// The uid that the gate checks: the real uid, or the effective uid when only that one differs from the owner.
@@ -173,9 +180,12 @@ public final class ModuleService: Sendable {
 
     private func open(_ path: String, caller: ModuleCaller, write: Bool, session: ModuleSession,
                       ticket: UUID, opened: (UUID) -> Void) -> ModuleReply {
-        switch volume.openWithGeneration(path: path, flags: write ? O_RDWR : O_RDONLY, callerUID: gateUID(caller)) {
+        switch volume.openWithGeneration(path: path, flags: write ? O_RDWR : O_RDONLY, callerUID: gateUID(caller),
+                                         canPrompt: { session.canPrompt(path, ticket: ticket) }) {
         case .failure(let error):
-            _ = session.finishOpen(path, ticket: ticket, item: nil)
+            if case .failure(let cancelled) = session.finishOpen(path, ticket: ticket, item: nil) {
+                return .failure(errno: cancelled.rawValue)
+            }
             return .failure(errno: error.rawValue)
         case .success(let item):
             switch session.finishOpen(path, ticket: ticket, item: item) {

@@ -273,6 +273,11 @@ public enum RuntimeChecks {
                                 + "then each later epoch change in order, then this build")
     }
 
+    package static let keychainUnavailable = RuntimeCheck(
+        id: .integrity, outcome: .doNotMount, detail: "Shisa could not complete a Keychain operation.",
+        fix: "Unlock the Mac and restart Shisa. Keep the existing vault and Keychain items."
+    )
+
     package static let integrityKeyUnavailable = RuntimeCheck(
         id: .integrity, outcome: .doNotMount, detail: "The Secure Enclave could not process the integrity key.",
         fix: "Unlock the Mac and restart Shisa. Keep the existing vault and Keychain items."

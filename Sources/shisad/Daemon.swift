@@ -27,7 +27,7 @@ public enum Daemon {
 
     public static func run() -> Int32 {
         do {
-            try MemoryStartup.prepare()
+            try MemoryStartup.prepareForDaemon()
             #if DEBUG
             if let status = TestKeychainItems.run(CommandLine.arguments) { return status }
             #endif
@@ -114,7 +114,8 @@ public enum Daemon {
     /// Keeps the vault closed after a failed check (install spec 11): no volume, so each link resolves to
     /// nothing, and each request gets the reason and the fix. Waits until launchd stops the daemon.
     static func failClosed(_ check: RuntimeCheck, _ context: DaemonContext) -> Never {
-        let nativeCheck = check.id == .vaultEpoch || check == RuntimeChecks.integrityKeyUnavailable ? check : nil
+        let retryable = check == RuntimeChecks.integrityKeyUnavailable || check == RuntimeChecks.keychainUnavailable
+        let nativeCheck = check.id == .vaultEpoch || retryable ? check : nil
         context.handler.replace(UnavailableHandler(.closed(check), checks: context.handler.checks, nativeCheck: nativeCheck))
         context.events.report(.vaultClosed(.checkFailed, check: check))
         let paths = context.paths
@@ -340,6 +341,8 @@ final class Running: Sendable {
             return try body()
         } catch SecretItemError.lockedRetryAfterUnlock {
             throw SecretItemError.lockedRetryAfterUnlock
+        } catch SecretItemError.unexpected {
+            throw RuntimeCheckFailure(check: RuntimeChecks.keychainUnavailable)
         } catch let error as SecretItemError {
             throw RuntimeCheckFailure(check: RuntimeChecks.secrets(failure: describeVaultError(error)))
         } catch DeviceKeyError.integrityKeyUnavailable {

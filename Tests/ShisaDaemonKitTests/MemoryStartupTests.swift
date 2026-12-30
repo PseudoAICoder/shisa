@@ -20,6 +20,18 @@ import Testing
         #expect(String(decoding: result.standardErrorContent, as: UTF8.self).contains("HOME must be an absolute path"))
     }
 
+    @Test func daemonStopsWhenOnlyTheTestPageCanBeLocked() async throws {
+        let result = try await #require(processExitsWith: .exitCode(1), observing: [\.standardErrorContent]) {
+            let page = rlim_t(getpagesize())
+            var memlock = rlimit(rlim_cur: page, rlim_max: page)
+            guard setrlimit(RLIMIT_MEMLOCK, &memlock) == 0, unsetenv("HOME") == 0 else { exit(2) }
+            exit(Daemon.run())
+        }
+        let diagnostics = String(decoding: result.standardErrorContent, as: UTF8.self)
+        #expect(diagnostics.contains("cannot lock memory for control connections"))
+        #expect(!diagnostics.contains("HOME"))
+    }
+
     @Test func daemonStopsWhenItCannotLockOnePage() async throws {
         let result = try await #require(processExitsWith: .exitCode(1), observing: [\.standardErrorContent]) {
             var memlock = rlimit(rlim_cur: 0, rlim_max: 0)

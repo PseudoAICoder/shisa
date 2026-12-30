@@ -163,6 +163,49 @@ func concurrently<T: Sendable>(_ bodies: [@Sendable () -> T]) async -> [T] {
         #expect(!fixture.grants.inCoolOff(file.id))
     }
 
+    @Test(arguments: [true, false])
+    func approvalChecksRemainingWaitersAfterDocumentLoad(joined: Bool) async throws {
+        let fixture = try GateFixture(settings: hold)
+        let file = fixture.ref(fixture.entries[0])
+        let database = fixture.vault.database
+        let grants = fixture.grants
+        let loading = DispatchSemaphore(value: 0)
+        let joining = DispatchSemaphore(value: 0)
+        let active = Mutex(true)
+        let current = Mutex<Gate?>(nil)
+        let gate = Gate(grants: grants, unlocker: fixture.unlocker, audit: nil, ownerUID: getuid(), settings: hold) { id in
+            let document = try database.document(fileID: id)
+            loading.signal()
+            if joined { #expect(joining.wait(timeout: .now() + 2) == .success) }
+            current.withLock { $0?.cancelAbandonedOpens() }
+            active.withLock { $0 = false }
+            return document
+        }
+        current.withLock { $0 = gate }
+        defer { current.withLock { $0 = nil } }
+        let results = await concurrently([
+            { @Sendable in
+                let decision = gate.authorize(file, callerUID: getuid(), epoch: grants.approvalEpoch,
+                                              canPrompt: { active.withLock { $0 } }, companions: { .none })
+                if case .granted = decision { return true }
+                return false
+            },
+            { @Sendable in
+                guard joined, loading.wait(timeout: .now() + 2) == .success else { return false }
+                let decision = gate.authorize(file, callerUID: getuid(), epoch: grants.approvalEpoch, canPrompt: {
+                    joining.signal()
+                    return true
+                }, companions: { .none })
+                if case .granted = decision { return true }
+                return false
+            },
+        ])
+        #expect(results[1] == joined)
+        #expect((grants.liveGrant(file.id) != nil) == joined)
+        #expect(!grants.inCoolOff(file.id))
+        #expect(fixture.approver.callCount == 1)
+    }
+
     @Test func approvalCreatesAGrantForTheWindow() async throws {
         let fixture = try GateFixture(settings: hold)
         let entry = fixture.entries[0]
@@ -400,6 +443,25 @@ func concurrently<T: Sendable>(_ bodies: [@Sendable () -> T]) async -> [T] {
         #expect(throws: Errno.noSuchFileOrDirectory) { try fixture.volume.attributes(path: "/\(entry.id)/\(entry.name)").get() }
         #expect(throws: Errno.noSuchFileOrDirectory) { try fixture.volume.attributes(path: "/nope").get() }
         #expect(fixture.approver.callCount == 0, "attributes and listings never prompt")
+    }
+
+    @Test(arguments: [true, false])
+    func heldReadChecksLockPolicyBeforeNotification(endOnLock: Bool) throws {
+        let locked = Mutex(false)
+        let settings = GateSettings(mode: .hold, hold: 1, window: 5)
+        let fixture = try GateFixture(settings: settings, sharedPromptQueue: true, isScreenLocked: { locked.withLock { $0 } })
+        let entry = fixture.entries[0]
+        fixture.grants.add(fileID: entry.id, plaintext: try SecureBytes(count: 8), source: .approve,
+                           expiry: .at(Date().addingTimeInterval(60)), endOnLock: endOnLock)
+        let handle = try fixture.volume.open(path: fixture.path(entry), flags: O_RDONLY, callerUID: getuid()).get()
+        defer { fixture.volume.release(handle: handle) }
+        locked.withLock { $0 = true }
+        let result = fixture.readAll(handle: handle, size: 8)
+        if endOnLock {
+            #expect(throws: Errno.permissionDenied) { try result.get() }
+        } else {
+            #expect(try result.get().count == 8)
+        }
     }
 
     @Test func storedModeKeepsOwnerBitsOnly() {

@@ -769,6 +769,7 @@ package final class ControlHandler: ControlRequestHandling {
     }
 
     private func unprotect(_ selection: FileSelection, peer: any ControlPeer) throws -> ControlResponse {
+        let epoch = grants.approvalEpoch
         let catalog = volume.catalog
         var selection = selection
         let namedFolders = selection.paths.filter { catalog.folder(path: folderPath($0)) != nil }
@@ -798,12 +799,15 @@ package final class ControlHandler: ControlRequestHandling {
                                           foldersToUnwatch: stopping.isEmpty ? nil : stopping.map(\.path), peer: peer)
         mutation.lock()
         defer { mutation.unlock() }
+        try checkAccess(epoch, fileIDs: targets.map(\.file.id), endOnLock: true, peer: peer)
         try unwatch(stopping)
         var unprotected: [FileEntry] = []
         do {
             for target in targets {
                 guard let link = target.link else { continue }
-                unprotected.append(try unprotect(target, link: link, session: session))
+                unprotected.append(try unprotect(target, link: link, session: session) {
+                    try self.checkAccess(epoch, fileIDs: [], endOnLock: true, peer: peer)
+                })
             }
         } catch {
             throw stillProtected(after: error, in: stopping)
@@ -811,10 +815,12 @@ package final class ControlHandler: ControlRequestHandling {
         return .unprotected(unprotected)
     }
 
-    private func unprotect(_ target: Target, link: VaultLink, session: any UnlockSession) throws -> FileEntry {
-        let plaintext = try session.decrypt(loadDocument(target.file.id), expectedID: target.file.id)
-        defer { plaintext.wipe() }
-        try writePlainFile(plaintext, at: paths.expand(target.path))
+    private func unprotect(_ target: Target, link: VaultLink, session: any UnlockSession, checkAccess: () throws -> Void) throws -> FileEntry {
+        try checkAccess()
+        let plaintext = try session.decrypt(loadDocument(target.file.id), expectedID: target.file.id, checkAccess: checkAccess)
+        try grants.withPlaintextExport {
+            try writePlainFile(plaintext, at: paths.expand(target.path), checkAccess: checkAccess)
+        }
         grants.end(target.file.id, reason: .unprotected).forEach(recordEnd)
         let file = try store.database.markDeleted(fileID: target.file.id, removingLink: link.id)
         try refreshCatalog()
@@ -865,17 +871,29 @@ package final class ControlHandler: ControlRequestHandling {
         }
     }
 
-    private func writePlainFile(_ plaintext: SecureBytes, at target: URL) throws {
+    private func writePlainFile(_ plaintext: SecureBytes, at target: URL, checkAccess: () throws -> Void) throws {
         let directory = target.deletingLastPathComponent()
         let temp = directory.appending(path: ".\(target.lastPathComponent).shisa-unprotect-\(UUID().uuidString.prefix(8))")
         do {
-            try plaintext.withUnsafeBytes { try FileIO.writeNew(bytes: $0, to: temp) }
+            do {
+                defer { plaintext.wipe() }
+                try checkAccess()
+                try plaintext.withUnsafeBytes { try FileIO.writeNew(bytes: $0, to: temp) }
+            }
+            try checkAccess()
             try FileIO.rename(from: temp, to: target)
         } catch {
             Darwin.unlink(temp.path(percentEncoded: false))
             throw error
         }
         try FileIO.fsyncDirectory(directory)
+    }
+
+    private func checkAccess(_ epoch: GrantTable.ApprovalEpoch, fileIDs: [String], endOnLock: Bool, peer: any ControlPeer) throws {
+        guard !Task.isCancelled, !peer.waitForClosure(timeout: 0), !endOnLock || !unlocker.screenLocked,
+              grants.isCurrent(epoch, fileIDs: fileIDs, endOnLock: endOnLock) else {
+            throw ControlFailure(.denied, "approval cancelled")
+        }
     }
 
     private func publish(_ new: [NewGrant], epoch: GrantTable.ApprovalEpoch, peer: any ControlPeer) throws {
@@ -897,7 +915,8 @@ package final class ControlHandler: ControlRequestHandling {
         let session = try requireApproval(targets, companions: expansion, reason: .approve(endOnLock: endOnLock),
                                           seconds: initial, source: "approve", maximumSeconds: settings.maxApproveSeconds, peer: peer)
         let lifetime = session.accessSeconds.map { min(settings.maxApproveSeconds, Config.maxWindowSeconds, max(1, $0)) } ?? initial
-        let decrypted = try decryptAll(session, Unlocking.all(targets, expansion), source: "approve")
+        let decrypted = try decryptAll(session, Unlocking.all(targets, expansion), source: "approve",
+                                       epoch: epoch, endOnLock: endOnLock, peer: peer)
         let until = Date().addingTimeInterval(TimeInterval(lifetime))
         try publish(decrypted.map { unlocking, plaintext in
             NewGrant(fileID: unlocking.target.file.id, plaintext: plaintext, source: .approve, expiry: .at(until), endOnLock: endOnLock)
@@ -924,7 +943,8 @@ package final class ControlHandler: ControlRequestHandling {
             let session = try requireApproval(targets, companions: expansion, reason: .run(commandLine: command, endOnLock: endOnLock),
                                               seconds: lifetime,
                                               source: "run", peer: peer)
-            let decrypted = try decryptAll(session, Unlocking.all(targets, expansion), source: "run")
+            let decrypted = try decryptAll(session, Unlocking.all(targets, expansion), source: "run",
+                                           epoch: epoch, endOnLock: endOnLock, peer: peer)
             let cap = Date().addingTimeInterval(TimeInterval(lifetime))
             try publish(decrypted.map { unlocking, plaintext in
                 NewGrant(fileID: unlocking.target.file.id, plaintext: plaintext, source: .run, expiry: .lease(id: leaseID, cap: cap), endOnLock: endOnLock)
@@ -1001,19 +1021,28 @@ package final class ControlHandler: ControlRequestHandling {
         }
     }
 
-    private func decryptAll(_ session: any UnlockSession, _ all: [Unlocking], source: String) throws -> [(Unlocking, SecureBytes)] {
+    private func decryptAll(_ session: any UnlockSession, _ all: [Unlocking], source: String,
+                            epoch: GrantTable.ApprovalEpoch, endOnLock: Bool, peer: any ControlPeer) throws -> [(Unlocking, SecureBytes)] {
+        let fileIDs = all.map(\.target.file.id)
+        func check() throws {
+            try checkAccess(epoch, fileIDs: fileIDs, endOnLock: endOnLock, peer: peer)
+        }
         var done: [(Unlocking, SecureBytes)] = []
         do {
             for unlocking in all {
                 let id = unlocking.target.file.id
-                done.append((unlocking, try session.decrypt(loadDocument(id), expectedID: id)))
+                try check()
+                done.append((unlocking, try session.decrypt(loadDocument(id), expectedID: id, checkAccess: check)))
             }
         } catch {
             done.forEach { $0.1.wipe() }
-            for unlocking in all {
-                audit.record(.denied, file: unlocking.target.path, unlocking.fields(["source": .string(source), "result": .string("failed")]))
-            }
             let failure = controlFailure(error)
+            let cancelled = failure.code == .denied || error is CancellationError
+            for unlocking in all {
+                audit.record(.denied, file: unlocking.target.path,
+                             unlocking.fields(["source": .string(source), "result": .string(cancelled ? "cancelled" : "failed")]))
+            }
+            if cancelled { throw ControlFailure(.denied, "approval cancelled") }
             throw ControlFailure(.failure, "could not decrypt: \(failure.message)", check: failure.check)
         }
         return done

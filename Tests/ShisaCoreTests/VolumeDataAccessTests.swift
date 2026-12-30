@@ -20,6 +20,20 @@ import Testing
         #expect(read.complete { true } == (close ? nil : true))
     }
 
+    @Test(arguments: [false, true])
+    func concurrentOpensCanShareOnlyTheCurrentGeneration(same: Bool) throws {
+        let volume = VolumeDataAccess()
+        let item = VolumeDataAccess.Item(volume: volume)
+        #expect(volume.activate())
+        let first = try #require(item.beginOpen())
+        let second = try #require(item.beginOpen())
+        let grant = UUID()
+        #expect(second.finish(grant: grant))
+        let read = try #require(item.beginRequest())
+        #expect(first.finish(grant: same ? grant : UUID()) == same)
+        #expect(read.complete { true } == true)
+    }
+
     @Test func expiryOfAnOlderGrantDoesNotRevokeARenewedRead() throws {
         let volume = VolumeDataAccess()
         let item = VolumeDataAccess.Item(volume: volume)

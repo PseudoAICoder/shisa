@@ -104,6 +104,7 @@ public final class GrantTable: Sendable {
     package struct ApprovalEpoch: Sendable {
         fileprivate var all = UUID()
         fileprivate var session = UUID()
+        fileprivate var catalog = UUID()
         fileprivate var changes: [String: UUID] = [:]
     }
 
@@ -123,6 +124,11 @@ public final class GrantTable: Sendable {
             return EndedGrant(fileID: fileID, source: grant.source, leaseID: leaseID, reason: reason, generation: grant.generation)
         }
 
+        func isCurrent(_ previous: ApprovalEpoch, fileIDs: some Sequence<String>, endOnLock: Bool) -> Bool {
+            !stopped && epoch.all == previous.all && (!endOnLock || epoch.session == previous.session)
+                && fileIDs.allSatisfy { epoch.catalog == previous.catalog && epoch.changes[$0] == previous.changes[$0] }
+        }
+
         func isLive(lease leaseID: UUID) -> Bool {
             grants.values.contains { $0.expiry.leaseID == leaseID }
         }
@@ -130,6 +136,7 @@ public final class GrantTable: Sendable {
 
     private let clock: any TimeSource
     private let state: Mutex<State>
+    private let exportLock = NSLock()
     private let endObserver = Mutex<(@Sendable ([EndedGrant]) -> Void)?>(nil)
     private let startObserver = Mutex<(@Sendable ([GrantInfo]) -> Void)?>(nil)
 
@@ -170,6 +177,18 @@ public final class GrantTable: Sendable {
         state.withLock { $0.epoch }
     }
 
+    package func isCurrent(_ epoch: ApprovalEpoch, fileIDs: [String], endOnLock: Bool) -> Bool {
+        state.withLock { $0.isCurrent(epoch, fileIDs: fileIDs, endOnLock: endOnLock) }
+    }
+
+    package func withPlaintextExport(_ body: () throws -> Void) rethrows {
+        try exportLock.withLock(body)
+    }
+
+    func waitForExports() {
+        exportLock.withLock {}
+    }
+
     func stopApprovals() {
         state.withLock { $0.stopped = true }
     }
@@ -177,9 +196,7 @@ public final class GrantTable: Sendable {
     package func install(_ new: [NewGrant], epoch: ApprovalEpoch, firstGeneration: UUID = UUID(),
                          cancelled: () -> Bool = { false }) -> [EndedGrant]? {
         let result = state.withLock { state -> [EndedGrant]? in
-            guard !state.stopped, state.epoch.all == epoch.all,
-                  new.allSatisfy({ state.epoch.changes[$0.fileID] == epoch.changes[$0.fileID] }),
-                  state.epoch.session == epoch.session || !new.contains(where: { $0.endsOnLock }),
+            guard state.isCurrent(epoch, fileIDs: new.lazy.map(\.fileID), endOnLock: new.contains(where: { $0.endsOnLock })),
                   !Task.isCancelled, !cancelled() else { return nil }
             var ended: [EndedGrant] = []
             for (index, grant) in new.enumerated() {
@@ -260,7 +277,7 @@ public final class GrantTable: Sendable {
     public func end(_ fileID: String, reason: GrantEndReason) -> [EndedGrant] {
         endWhere(reason: reason, invalidate: { state in
             if state.epoch.changes.count >= 256 {
-                state.epoch.all = UUID()
+                state.epoch.catalog = UUID()
                 state.epoch.changes.removeAll()
             }
             state.epoch.changes[fileID] = UUID()
@@ -269,7 +286,8 @@ public final class GrantTable: Sendable {
 
     @discardableResult
     public func endAll(reason: GrantEndReason) -> [EndedGrant] {
-        endWhere(reason: reason, invalidate: { state in
+        defer { waitForExports() }
+        return endWhere(reason: reason, invalidate: { state in
             state.epoch.all = UUID()
             if reason == .daemonStop { state.stopped = true }
         }) { _, _ in true }
@@ -297,7 +315,8 @@ public final class GrantTable: Sendable {
     /// Ends grants whose policy requires them to end on lock.
     @discardableResult
     public func endForScreenLock(reason: GrantEndReason = .screenLock) -> [EndedGrant] {
-        endWhere(reason: reason, invalidate: { $0.epoch.session = UUID() }) { _, grant in grant.endOnLock }
+        defer { waitForExports() }
+        return endWhere(reason: reason, invalidate: { $0.epoch.session = UUID() }) { _, grant in grant.endOnLock }
     }
 
     public func recordDenial(_ fileID: String) {

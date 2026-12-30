@@ -1,6 +1,7 @@
 import Dispatch
 import Foundation
 import os
+import ShisaCore
 import ShisaFSProtocol
 import Synchronization
 import XPC
@@ -179,7 +180,7 @@ public final class ModuleConnection: Sendable {
             xpc_dictionary_set_uint64(dictionary, ModuleTransport.sequence, sequence)
             if let grant { ModuleTransport.setGeneration(grant.generation, on: dictionary) }
             xpc_connection_send_message_with_reply(channel.connection, dictionary, queue) { reply in
-                guard let decoded = Self.decode(reply) else { return pending.fail() }
+                let decoded = Self.decode(reply) ?? .failure(errno: EIO)
                 do {
                     let answer = try channel.answer(decoded, reply: reply, pending: pending,
                                                     sequence: sequence, grant: grant)
@@ -234,17 +235,12 @@ private final class Channel: Equatable, @unchecked Sendable {
         let sequence: UInt64
     }
 
-    private struct Opening {
-        let sequence: UInt64
-        var revoked: Set<UUID> = []
-    }
-
     private struct State {
         var closed = false
         var cipher: ModuleCipher?
         var sequence: UInt64 = 0
         var grants: [String: Grant] = [:]
-        var openings: [String: Opening] = [:]
+        var openings: [String: PendingOpens<UInt64>] = [:]
     }
 
     private let state = Mutex(State())
@@ -267,7 +263,7 @@ private final class Channel: Equatable, @unchecked Sendable {
                       let id = state.grants[path] else { return false }
                 grant = id
             case .open(let path, _, _, _):
-                state.openings[path] = Opening(sequence: state.sequence + 1)
+                state.openings[path, default: PendingOpens()].begin(state.sequence + 1)
             case .close(let path, _):
                 state.openings[path] = nil
                 state.grants[path] = nil
@@ -284,13 +280,16 @@ private final class Channel: Equatable, @unchecked Sendable {
         try state.withLock { state in
             guard let cipher = state.cipher else { throw ModuleWireError.malformed }
             if case .open(let path, _, _, _) = pending.request {
-                guard let opening = state.openings[path], opening.sequence == sequence else {
-                    return ModuleAnswer(reply: .failure(errno: ECANCELED))
+                let generation = decoded == .opened ? ModuleTransport.generation(of: reply) : nil
+                let result = state.openings[path]?.finish(sequence, grant: generation)
+                if state.openings[path]?.isEmpty == true { state.openings[path] = nil }
+                switch result {
+                case .cancelled, nil: return ModuleAnswer(reply: .failure(errno: ECANCELED))
+                case .revoked: return ModuleAnswer(reply: .failure(errno: EACCES))
+                case .accepted: break
                 }
-                state.openings[path] = nil
                 if case .failure = decoded { return ModuleAnswer(reply: decoded) }
-                guard decoded == .opened, let id = ModuleTransport.generation(of: reply) else { throw ModuleWireError.malformed }
-                guard !opening.revoked.contains(id) else { return ModuleAnswer(reply: .failure(errno: EACCES)) }
+                guard let id = generation else { throw ModuleWireError.malformed }
                 if state.grants[path]?.generation != id {
                     state.grants[path] = Grant(generation: id, sequence: sequence)
                 }
@@ -318,7 +317,7 @@ private final class Channel: Equatable, @unchecked Sendable {
     func revoke(_ ids: Set<UUID>) {
         state.withLock { state in
             state.grants = state.grants.filter { !ids.contains($0.value.generation) }
-            for path in state.openings.keys { state.openings[path]?.revoked.formUnion(ids) }
+            for path in state.openings.keys { state.openings[path]?.revoke(ids) }
         }
     }
 

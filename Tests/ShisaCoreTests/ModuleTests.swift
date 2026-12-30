@@ -138,7 +138,7 @@ final class CountingUnlocks: Sendable {
     }
 
     @Test(arguments: [false, true])
-    func queuedOpenCannotRunAfterCloseOrNewOpen(reopen: Bool) throws {
+    func queuedOpenSurvivesSameGenerationOpenButNotClose(reopen: Bool) throws {
         let fixture = try GateFixture(settings: hold)
         let service = service(fixture)
         let session = ModuleSession()
@@ -153,7 +153,7 @@ final class CountingUnlocks: Sendable {
         let late = service.handleAuthenticated(request, session: session, openTicket: ticket) { _, _ in
             Issue.record("unexpected delivery")
         }
-        #expect(late == .failure(errno: ECANCELED))
+        #expect(late == (reopen ? .opened : .failure(errno: ECANCELED)))
         #expect(session.openPaths == (reopen ? [path] : []))
         #expect(fixture.approver.callCount == (reopen ? 1 : 0))
         service.end(session)
@@ -341,6 +341,52 @@ final class CountingUnlocks: Sendable {
         #expect(next == (disconnect ? .failure(errno: ECANCELED) : .opened))
         service.end(session)
         #expect(fixture.volume.openHandleCount == 0)
+    }
+
+    @Test(arguments: [true, false])
+    func abandoningPromptDoesNotCreateAGrant(disconnect: Bool) async throws {
+        let started = DispatchSemaphore(value: 0)
+        let fixture = try GateFixture(step: .after(0.4, .approved, started: started), settings: hold)
+        let service = service(fixture)
+        let session = ModuleSession()
+        let entry = fixture.entries[0]
+        let path = fixture.path(entry)
+        let replies = await concurrently([
+            { @Sendable [owner] in
+                service.handle(.open(path: path, caller: owner, write: false, kind: .open), session: session)
+            },
+            { @Sendable [owner] in
+                guard started.wait(timeout: .now() + 2) == .success else { return ModuleReply.failure(errno: ETIMEDOUT) }
+                if disconnect {
+                    service.end(session)
+                    return .closed
+                }
+                return service.handle(.close(path: path, caller: owner), session: session)
+            },
+        ])
+        #expect(replies == [.failure(errno: ECANCELED), .closed])
+        fixture.approver.set(.approve)
+        let next = ModuleSession()
+        defer { service.end(next) }
+        #expect(await open(path, on: service, session: next) == .opened)
+        #expect(fixture.approver.callCount == 2)
+        #expect(fixture.events(.approved) == 1)
+    }
+
+    @Test func concurrentOpenAndUpgradeShareOneHandle() async throws {
+        let fixture = try GateFixture(step: .after(0.2, .approved), settings: hold)
+        let service = service(fixture)
+        let session = ModuleSession()
+        defer { service.end(session) }
+        let path = fixture.path(fixture.entries[0])
+        let replies = await concurrently([ModuleOpenKind.open, .upgrade].map { kind in
+            { @Sendable [owner] in
+                service.handle(.open(path: path, caller: owner, write: false, kind: kind), session: session)
+            }
+        })
+        #expect(replies == [.opened, .opened])
+        #expect(fixture.approver.callCount == 1)
+        #expect(fixture.volume.openHandleCount == 1)
     }
 
     @Test func exhaustedHandlesCannotWrap() throws {

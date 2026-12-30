@@ -226,3 +226,38 @@ extension GrantTableTests {
         #expect(table.liveGrant("b") === other.plaintext)
     }
 }
+
+extension GrantTableTests {
+    @Test(arguments: [false, true])
+    func lockWaitsForAnAdmittedRename(screenLock: Bool) throws {
+        let table = GrantTable(clock: clock)
+        table.add(fileID: "a", plaintext: try bytes(), source: .open, expiry: .at(.distantFuture))
+        let epoch = table.approvalEpoch
+        let revoked = DispatchSemaphore(value: 0)
+        let returned = DispatchSemaphore(value: 0)
+        table.observeEnds { _ in revoked.signal() }
+        let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        try FileIO.ensureDirectory(directory)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let staged = directory.appending(path: "pending")
+        let target = directory.appending(path: "export")
+        try Data([42]).write(to: staged)
+        try table.withPlaintextExport {
+            try #require(table.isCurrent(epoch, fileIDs: ["a"], endOnLock: true))
+            Thread {
+                if screenLock {
+                    table.endForScreenLock()
+                } else {
+                    table.endAll(reason: .lock)
+                }
+                returned.signal()
+            }.start()
+            try #require(revoked.wait(timeout: .now() + 5) == .success)
+            #expect(!table.isCurrent(epoch, fileIDs: ["a"], endOnLock: true))
+            #expect(returned.wait(timeout: .now() + 0.05) == .timedOut)
+            try FileIO.rename(from: staged, to: target)
+        }
+        #expect(returned.wait(timeout: .now() + 5) == .success)
+        #expect(try Data(contentsOf: target) == Data([42]))
+    }
+}

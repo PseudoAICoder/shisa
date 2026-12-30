@@ -62,11 +62,13 @@ public final class Gate: Sendable {
             var result: PromptResult?
         }
 
+        let canPrompt: @Sendable () -> Bool
         let deadline: DispatchTime
         let semaphore = DispatchSemaphore(value: 0)
         let status = Mutex(Status())
 
-        init(deadline: DispatchTime) {
+        init(deadline: DispatchTime, canPrompt: @escaping @Sendable () -> Bool) {
+            self.canPrompt = canPrompt
             self.deadline = deadline
         }
 
@@ -81,8 +83,21 @@ public final class Gate: Sendable {
         let epoch: GrantTable.ApprovalEpoch
         let file: FileRef
         let companions: @Sendable () -> Companions
-        var waiters: [Waiter] = []
-        var retry = false
+        private final class Demand: Sendable {
+            let waiters = Mutex<[Waiter]>([])
+            let retry = Mutex(false)
+        }
+
+        private let demand = Demand()
+        var waiters: [Waiter] {
+            get { demand.waiters.withLock { $0 } }
+            nonmutating set { demand.waiters.withLock { $0 = newValue } }
+        }
+        var retry: Bool {
+            get { demand.retry.withLock { $0 } }
+            nonmutating set { demand.retry.withLock { $0 = newValue } }
+        }
+        var hasDemand: Bool { retry || waiters.contains { $0.canPrompt() } }
         var started = false
     }
 
@@ -124,6 +139,8 @@ public final class Gate: Sendable {
         self.state = Mutex(State(settings: settings))
     }
 
+    var screenLocked: Bool { unlocker.screenLocked }
+
     public var settings: GateSettings {
         state.withLock { $0.settings }
     }
@@ -147,6 +164,7 @@ public final class Gate: Sendable {
     }
 
     func authorize(_ file: FileRef, callerUID: uid_t, epoch: GrantTable.ApprovalEpoch,
+                   canPrompt: @escaping @Sendable () -> Bool = { true },
                    companions: @escaping @Sendable () -> Companions) -> Authorization {
         guard callerUID == ownerUID else {
             audit?.record(.foreignUIDReject, file: file.path, ["uid": .number(Double(callerUID))])
@@ -171,13 +189,15 @@ public final class Gate: Sendable {
         let arrival = DispatchTime.now()
         let enqueued = state.withLock { state -> (waiter: Waiter?, refused: Bool) in
             guard !state.shuttingDown else { return (nil, true) }
+            guard canPrompt() else { return (nil, true) }
+            if state.pending[file.id]?.hasDemand == false { cancelAbandoned(file.id, in: &state) }
             if state.pending[file.id] == nil {
                 state.pending[file.id] = Pending(epoch: epoch, file: file, companions: companions)
                 state.queue.append(file.id)
             }
             var waiter: Waiter?
             if state.settings.mode == .hold {
-                let created = Waiter(deadline: arrival + state.settings.queueWait)
+                let created = Waiter(deadline: arrival + state.settings.queueWait, canPrompt: canPrompt)
                 if state.pending[file.id]?.started == true {
                     created.update { $0.started = true }
                 }
@@ -194,6 +214,26 @@ public final class Gate: Sendable {
         return wait(waiter, for: file)
     }
 
+    func cancelAbandonedOpens() {
+        state.withLock { state in
+            for id in state.pending.keys { cancelAbandoned(id, in: &state) }
+        }
+    }
+
+    private func cancelAbandoned(_ id: String, in state: inout State) {
+        guard let pending = state.pending[id] else { return }
+        pending.waiters.removeAll { waiter in
+            guard !waiter.canPrompt() else { return false }
+            waiter.update { $0.result = .denied }
+            return true
+        }
+        if pending.waiters.isEmpty && !pending.retry {
+            state.pending[id] = nil
+            state.queue.removeAll { $0 == id }
+            if state.active == id { state.activeTask?.cancel() }
+        }
+    }
+
     /// Wakes every waiting `open` with a refusal, cancels the prompt on screen and drops queued prompts.
     public func shutdown() {
         let waiters = state.withLock { state -> [Waiter] in
@@ -208,6 +248,7 @@ public final class Gate: Sendable {
         for waiter in waiters {
             waiter.update { $0.result = .shutDown }
         }
+        grants.waitForExports()
     }
 
     private func wait(_ waiter: Waiter, for file: FileRef) -> Authorization {
@@ -234,14 +275,12 @@ public final class Gate: Sendable {
         state.withLock { state in
             let status = waiter.status.withLock { $0 }
             guard status.result == nil, !status.started else { return false }
-            guard var pending = state.pending[fileID] else { return true }
+            guard let pending = state.pending[fileID] else { return true }
             pending.waiters.removeAll { $0 === waiter }
             if pending.waiters.isEmpty && !pending.started && !pending.retry {
                 state.pending[fileID] = nil
                 state.queue.removeAll { $0 == fileID }
                 if state.active == fileID { state.activeTask?.cancel() }
-            } else {
-                state.pending[fileID] = pending
             }
             return true
         }
@@ -296,7 +335,8 @@ public final class Gate: Sendable {
             let expired = pending.waiters.filter { $0.deadline <= now }
             pending.waiters.removeAll { $0.deadline <= now }
             for waiter in expired { waiter.update { $0.result = .timedOut } }
-            guard !pending.waiters.isEmpty || pending.retry else {
+            guard pending.hasDemand else {
+                for waiter in pending.waiters { waiter.update { $0.result = .denied } }
                 state.pending[fileID] = nil
                 state.activeTask?.cancel()
                 return (false, expired)
@@ -332,7 +372,7 @@ public final class Gate: Sendable {
                 state.pending[file.id]?.id == pending.id && state.pending[file.id]?.started == true
             }
             if started {
-                result = finish(outcome, epoch: pending.epoch, file: file, companions: companions.files, settings: settings)
+                result = finish(outcome, request: pending, companions: companions.files, settings: settings)
             } else if case .refused(.screenLocked) = outcome {
                 audit?.record(.denied, file: file.path, ["result": .string("screen_lock")])
                 result = .denied
@@ -355,18 +395,34 @@ public final class Gate: Sendable {
         }
     }
 
-    private func finish(_ outcome: UnlockOutcome, epoch: GrantTable.ApprovalEpoch, file: FileRef,
+    private func finish(_ outcome: UnlockOutcome, request: Pending,
                         companions: [FileRef], settings: GateSettings) -> PromptResult {
         if state.withLock({ $0.shuttingDown }) { return .shutDown }
+        let file = request.file
+        let epoch = request.epoch
+        guard request.hasDemand else { return .denied }
         let with: [String: JSONValue] = ["with": .string(file.path)]
         switch outcome {
         case .approved(let session):
             let seconds = session.accessSeconds.map { Double(min(Config.maxWindowSeconds, max(1, $0))) } ?? settings.window
             let until = clock.now().addingTimeInterval(seconds)
+            let ids = [file.id] + companions.map(\.id)
+            func checkAccess() throws {
+                guard !Task.isCancelled, request.hasDemand, clock.now() < until,
+                      !screenLocked, grants.isCurrent(epoch, fileIDs: ids, endOnLock: true) else {
+                    throw CancellationError()
+                }
+            }
+            func decrypt(_ id: String) throws -> SecureBytes {
+                try checkAccess()
+                return try session.decrypt(loadDocument(id), expectedID: id, checkAccess: checkAccess)
+            }
             var unlocked: [NewGrant] = []
             do {
-                let plaintext = try session.decrypt(loadDocument(file.id), expectedID: file.id)
+                let plaintext = try decrypt(file.id)
                 unlocked.append(NewGrant(fileID: file.id, plaintext: plaintext, source: .open, expiry: .at(until)))
+            } catch is CancellationError {
+                return clock.now() >= until ? .timedOut : .denied
             } catch {
                 grants.recordDenial(file.id)
                 audit?.record(.denied, file: file.path, ["result": .string("failed"), "error": .string(Self.describe(error))])
@@ -375,9 +431,12 @@ public final class Gate: Sendable {
             var added: [FileRef] = []
             for companion in companions where grants.liveGrant(companion.id) == nil {
                 do {
-                    let plaintext = try session.decrypt(loadDocument(companion.id), expectedID: companion.id)
+                    let plaintext = try decrypt(companion.id)
                     unlocked.append(NewGrant(fileID: companion.id, plaintext: plaintext, source: .open, expiry: .at(until)))
                     added.append(companion)
+                } catch is CancellationError {
+                    for grant in unlocked { grant.plaintext.wipe() }
+                    return clock.now() >= until ? .timedOut : .denied
                 } catch {
                     audit?.record(.denied, file: companion.path,
                                   with.merging(["result": .string("failed"), "error": .string(Self.describe(error))]) { $1 })
@@ -386,7 +445,7 @@ public final class Gate: Sendable {
             let generation = UUID()
             let locked = unlocker.screenLocked
             guard grants.install(unlocked, epoch: epoch, firstGeneration: generation, cancelled: {
-                locked || clock.now() >= until
+                locked || clock.now() >= until || !request.hasDemand
             }) != nil else {
                 if state.withLock({ $0.shuttingDown }) { return .shutDown }
                 if clock.now() >= until { return .timedOut }
@@ -397,7 +456,7 @@ public final class Gate: Sendable {
             for companion in added {
                 audit?.record(.approved, file: companion.path, with.merging(["seconds": .number(seconds)]) { $1 })
             }
-            if settings.mode == .retry {
+            if request.retry {
                 events?.report(.approvedForRetry(file, windowSeconds: Int(seconds.rounded())))
             }
             return .approved(generation)

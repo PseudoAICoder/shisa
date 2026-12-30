@@ -26,6 +26,36 @@ import Testing
         }
     }
 
+    @Test func newLockClientRevokesLiveGrantsAtTheMemoryAndConnectionLimits() async throws {
+        _ = try await #require(processExitsWith: .exitCode(0)) {
+            var limit = rlimit(rlim_cur: 1 << 20, rlim_max: 1 << 20)
+            guard setrlimit(RLIMIT_MEMLOCK, &limit) == 0 else { exit(2) }
+            try MemoryStartup.prepareForDaemon()
+            guard try ControlServerTests.lockUnderPressure(limit: Int(limit.rlim_cur)) else { exit(3) }
+            exit(0)
+        }
+    }
+
+    private static func lockUnderPressure(limit: Int) throws -> Bool {
+        let fixture = try Fixture()
+        let clients = try (0..<CallerRole.cli.rules.limits.maxConnections).map { _ in try fixture.connect() }
+        defer { clients.forEach { $0.close() } }
+        let grants = fixture.rig.grants
+        let page = Int(getpagesize())
+        var plaintext = [SecureBytes]()
+        for index in 0..<(limit / page) {
+            guard let bytes = try? SecureBytes(count: page) else { break }
+            plaintext.append(bytes)
+            grants.add(fileID: "grant-\(index)", plaintext: bytes, source: .open, expiry: .at(Date().addingTimeInterval(60)))
+        }
+        guard !plaintext.isEmpty, grants.liveGrant("grant-0") === plaintext.first,
+              (try? SecureBytes(count: 1)) == nil else { return false }
+        let client = try fixture.connect()
+        defer { client.close() }
+        return try client.call(.lock, timeout: 5) == .ok && grants.liveGrant("grant-0") == nil
+            && plaintext.allSatisfy(\.wiped)
+    }
+
     @Test func answersSequentialRequestsOnOneConnection() async throws {
         let fixture = try Fixture()
         let client = try fixture.connect()

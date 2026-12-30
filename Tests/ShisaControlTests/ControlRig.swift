@@ -6,7 +6,7 @@ import ShisaXPC
 import Synchronization
 @testable import ShisaControl
 
-final class FakeUnlocker: QueuingUnlocker {
+final class FakeUnlocker: QueuingUnlocker, UnlockSession {
     enum Behaviour: Sendable {
         case approve
         case approveFor(Int)
@@ -21,6 +21,15 @@ final class FakeUnlocker: QueuingUnlocker {
     let behaviour = Mutex<Behaviour>(.approve)
     let calls = Mutex<[ApprovalRequest]>([])
     let cancelled = Mutex(false)
+    let unwrappedIDs = Mutex<[String]>([])
+    let afterUnwrap = Mutex<(@Sendable (SecureBytes) -> Void)?>(nil)
+
+    func unwrapFileKey(_ document: StoreDocument, expectedID: String) throws -> SecureBytes {
+        unwrappedIDs.withLock { $0.append(expectedID) }
+        let key = try SoftwareKeySession(key: deviceKey).unwrapFileKey(document, expectedID: expectedID)
+        afterUnwrap.withLock { $0 }?(key)
+        return key
+    }
 
     init(deviceKey: SoftwareDeviceKey) {
         self.deviceKey = deviceKey
@@ -42,14 +51,14 @@ final class FakeUnlocker: QueuingUnlocker {
         calls.withLock { $0.append(request) }
         switch behaviour.withLock({ $0 }) {
         case .approve:
-            return .approved(SoftwareKeySession(key: deviceKey))
+            return .approved(self)
         case .approveFor(let seconds):
             return .approved(SoftwareKeySession(key: deviceKey, accessSeconds: seconds))
         case .refuse(let result):
             return .refused(result)
         case .approveAfter(let action):
             action()
-            return .approved(SoftwareKeySession(key: deviceKey))
+            return .approved(self)
         case .waitForCancel:
             while !Task.isCancelled { try? await Task.sleep(for: .milliseconds(10)) }
             cancelled.withLock { $0 = true }
@@ -89,8 +98,11 @@ final class FakePeer: ControlPeer {
     let responses = Mutex<[ControlResponse]>([])
     let closed = Mutex(false)
 
-    init(role: CallerRole = .cli) {
+    private let disconnected: @Sendable () -> Bool
+
+    init(role: CallerRole = .cli, disconnected: @escaping @Sendable () -> Bool = { false }) {
         self.role = role
+        self.disconnected = disconnected
     }
 
     func openStream(_ response: ControlResponse, receive: @escaping @Sendable (ControlRequest) -> ControlResponse) -> Bool {
@@ -109,7 +121,7 @@ final class FakePeer: ControlPeer {
             if closed.withLock({ $0 }) { return true }
             usleep(5_000)
         }
-        return closed.withLock { $0 }
+        return closed.withLock { $0 } || disconnected()
     }
 
     func closeStream() { close() }

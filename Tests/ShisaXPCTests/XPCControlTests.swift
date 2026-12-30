@@ -31,7 +31,9 @@ import XPC
         var unavailable = StatusReport(closed: .closed(temporary))
         unavailable.nativeCheck = temporary
 
-        for report in [providerFailure, epochFailure, unavailable] {
+        var keychain = StatusReport(closed: .closed(RuntimeChecks.keychainUnavailable))
+        keychain.nativeCheck = RuntimeChecks.keychainUnavailable
+        for report in [providerFailure, epochFailure, unavailable, keychain] {
             let fixture = ListenerFixture(handler: RecordingHandler(statusReport: report))
             for role in [CallerRole.cli, .app] {
                 let client = try fixture.connect(role: role)

@@ -73,8 +73,25 @@ import Testing
 }
 
 extension SecureBytesTests {
+    @Test func controlSlotsAreBoundedAndWipedBeforeReuse() async throws {
+        _ = try await #require(processExitsWith: .exitCode(0)) {
+            try MemoryStartup.prepareForDaemon()
+            let connections = [CallerRole.cli, .app].reduce(0) { $0 + $1.rules.limits.maxConnections + 1 }
+            let buffers = try (0..<(connections * 3)).map { _ in try SecureBytes(controlCount: 128) }
+            guard (try? SecureBytes(controlCount: 1)) == nil else { exit(2) }
+            _ = try buffers[0].withUnsafeMutableBytes { $0.initializeMemory(as: UInt8.self, repeating: 0xA5) }
+            buffers[0].wipe()
+            buffers[0].wipe()
+            let reused = try SecureBytes(controlCount: 128)
+            guard try reused.withUnsafeBytes({ $0.allSatisfy { $0 == 0 } }),
+                  (try? SecureBytes(controlCount: 1)) == nil else { exit(3) }
+            withExtendedLifetime((buffers, reused)) { exit(0) }
+        }
+    }
+
     @Test func controlReserveCoversBothRolesAndTheirLockSlots() async throws {
         _ = try await #require(processExitsWith: .exitCode(0)) {
+            try MemoryStartup.prepareForDaemon()
             var buffers = [SecureBytes]()
             for _ in 0..<66 {
                 buffers.append(try SecureBytes(controlCount: 32))

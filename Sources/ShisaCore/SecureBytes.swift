@@ -1,5 +1,6 @@
 import Darwin
 import Foundation
+import Synchronization
 
 public enum SecureBytesError: Error, Equatable, Sendable {
     case allocationFailed
@@ -27,23 +28,74 @@ final class LockedMemoryBudget: @unchecked Sendable {
     }
 }
 
-/// Plaintext held in page-aligned, `mlock`ed memory that is zeroed on `wipe()` and on release.
+/// Plaintext held in `mlock`ed memory that is zeroed on `wipe()` and on release.
 public final class SecureBytes: @unchecked Sendable {
     private static let budget = LockedMemoryBudget(limit: 57 * 1024 * 1024)
     private static let controlBudget = LockedMemoryBudget(limit: 7 * 1024 * 1024)
 
+    private static let controlReserve = Mutex<ControlReserve?>(nil)
+
+    private final class ControlReserve: Sendable {
+        static let slotSize = 128
+        static let connectionCount = [CallerRole.cli, .app].reduce(0) { $0 + $1.rules.limits.maxConnections + 1 }
+        static let slotCount = connectionCount * 3
+
+        let storage: SecureBytes
+        private let available = Mutex(Array(0..<slotCount))
+
+        init() throws {
+            storage = try SecureBytes(count: Self.slotSize * Self.slotCount, budget: SecureBytes.controlBudget)
+        }
+
+        func take() throws -> Int {
+            guard let slot = available.withLock({ $0.popLast() }) else { throw SecureBytesError.allocationFailed }
+            return slot
+        }
+
+        func release(_ slot: Int) {
+            available.withLock { $0.append(slot) }
+        }
+    }
+
+    static func prepareControlReserve() throws {
+        try controlReserve.withLock { reserve in
+            if reserve == nil { reserve = try ControlReserve() }
+        }
+    }
+
+    private enum Allocation {
+        case mapping(LockedMemoryBudget)
+        case slot(ControlReserve, Int)
+    }
+
+    private init(count: Int, reserve: ControlReserve) throws {
+        guard count >= 0, count <= ControlReserve.slotSize, let start = reserve.storage.base else {
+            throw SecureBytesError.allocationFailed
+        }
+        let slot = try reserve.take()
+        self.base = start.advanced(by: slot * ControlReserve.slotSize)
+        self.count = count
+        self.allocationLength = ControlReserve.slotSize
+        self.allocation = .slot(reserve, slot)
+    }
+
     package convenience init(controlCount count: Int) throws {
-        try self.init(count: count, budget: count <= 65536 ? Self.controlBudget : Self.budget)
+        if count <= ControlReserve.slotSize, let reserve = Self.controlReserve.withLock({ $0 }) {
+            try self.init(count: count, reserve: reserve)
+        } else {
+            try self.init(count: count, budget: count <= 65536 ? Self.controlBudget : Self.budget)
+        }
     }
 
     package convenience init(copyingForControl bytes: UnsafeRawBufferPointer) throws {
         try self.init(controlCount: bytes.count)
         try copy(from: bytes)
     }
+
     public let count: Int
     private var base: UnsafeMutableRawPointer?
-    private let mappedLength: Int
-    private let budget: LockedMemoryBudget
+    private let allocationLength: Int
+    private let allocation: Allocation
     private let lock = NSLock()
 
     public convenience init(count: Int) throws {
@@ -73,9 +125,9 @@ public final class SecureBytes: @unchecked Sendable {
             throw SecureBytesError.allocationFailed
         }
         self.base = pointer
-        self.mappedLength = length
+        self.allocationLength = length
         self.count = count
-        self.budget = budget
+        self.allocation = .mapping(budget)
     }
 
     public convenience init(copying bytes: UnsafeRawBufferPointer) throws {
@@ -113,14 +165,19 @@ public final class SecureBytes: @unchecked Sendable {
         lock.withLock { base == nil }
     }
 
-    /// Zeroes and unmaps the locked memory. Later reads throw `SecureBytesError.wiped`.
+    /// Zeroes and releases the locked memory. Later reads throw `SecureBytesError.wiped`.
     public func wipe() {
         lock.withLock {
             guard let base else { return }
-            _ = memset_s(base, mappedLength, 0, mappedLength)
-            munmap(base, mappedLength)
+            _ = memset_s(base, allocationLength, 0, allocationLength)
             self.base = nil
-            budget.release(mappedLength)
+            switch allocation {
+            case .mapping(let budget):
+                munmap(base, allocationLength)
+                budget.release(allocationLength)
+            case .slot(let reserve, let slot):
+                reserve.release(slot)
+            }
         }
     }
 

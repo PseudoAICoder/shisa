@@ -16,6 +16,19 @@ import Testing
         #expect(failure.check.fix?.contains("restart Shisa") == true)
     }
 
+    @Test func failedKeychainOperationDoesNotImplyCorruption() throws {
+        let retry = try #require(throws: RuntimeCheckFailure.self) {
+            try Running.checkedSecrets { throw SecretItemError.unexpected(status: -25291) }
+        }
+        #expect(retry.check == RuntimeChecks.keychainUnavailable)
+        #expect(retry.check.blocksMount)
+        let damaged = try #require(throws: RuntimeCheckFailure.self) {
+            try Running.checkedSecrets { throw SecretItemError.malformed(service: "test", account: "test") }
+        }
+        #expect(damaged.check != retry.check)
+        #expect(damaged.check.blocksMount)
+    }
+
     @Test(arguments: [false, true]) func replacementReleasesPreviousVault(startWatchers: Bool) throws {
         let home = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: home) }

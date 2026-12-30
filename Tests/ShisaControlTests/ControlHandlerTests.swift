@@ -191,6 +191,7 @@ import Testing
             ? .lease(selection: selection, seconds: 1, endOnLock: false, command: ["cat"])
             : .approve(selection: selection, seconds: 60, endOnLock: false)
         #expect(isErrorCode(await rig.call(request), .denied))
+        #expect(rig.unlocker.unwrappedIDs.withLock { $0.isEmpty })
         #expect(rig.grants.liveGrants().isEmpty)
         rig.unlocker.set(.approve)
         #expect(isGranted(await rig.call(.approve(selection: selection, seconds: 60))))
@@ -204,6 +205,7 @@ import Testing
         rig.unlocker.set(.approveAfter { events.handle(.sleep) })
         let response = await rig.call(.approve(selection: FileSelection(paths: [entry.path]), seconds: 60, endOnLock: endOnLock))
         #expect(isGranted(response) == !endOnLock)
+        #expect(rig.unlocker.unwrappedIDs.withLock { $0 } == (endOnLock ? [] : [entry.id]))
         #expect(rig.grants.liveGrants().isEmpty == endOnLock)
     }
 
@@ -215,7 +217,91 @@ import Testing
         let response = await rig.call(.approve(selection: FileSelection(paths: [entry.path]), seconds: 60, endOnLock: false))
         rig.unlocker.set(.approve)
         #expect(isErrorCode(response, .denied))
+        #expect(rig.unlocker.unwrappedIDs.withLock { $0.isEmpty })
         #expect(rig.grants.liveGrants().isEmpty)
+    }
+
+    @Test func unprotectCanCrossTheFileChangeLimit() async throws {
+        let rig = try ControlRig()
+        let first = try await rig.setUpProtected("a", sampleContent(5))
+        let second = try await rig.setUpProtected("b", sampleContent(5))
+        for index in 0..<255 { rig.grants.end("other-\(index)", reason: .updated) }
+        let response = await rig.call(.unprotect(selection: FileSelection(paths: [first.path, second.path])))
+        guard case .unprotected(let entries) = response else {
+            Issue.record("expected both files to be exported, got \(response)")
+            return
+        }
+        #expect(entries.map(\.file.id) == [first.id, second.id])
+    }
+
+    @Test func lockDuringUnprotectPromptPreventsKeyUse() async throws {
+        let rig = try ControlRig()
+        let entry = try await rig.setUpProtected("a", sampleContent(5))
+        let grants = rig.grants
+        rig.unlocker.set(.approveAfter { grants.endForScreenLock() })
+        let response = await rig.call(.unprotect(selection: FileSelection(all: true)))
+        #expect(isErrorCode(response, .denied))
+        #expect(rig.unlocker.unwrappedIDs.withLock { $0.isEmpty })
+        #expect(isSymlink(rig.linkPath(entry)))
+        #expect(rig.storedFile(entry)?.state == .active)
+    }
+
+    @Test(arguments: [false, true])
+    func revocationDuringUnwrapWipesKeyAndStopsBatch(_ unprotect: Bool) async throws {
+        let rig = try ControlRig()
+        let first = try await rig.setUpProtected("a", sampleContent(5))
+        let second = try await rig.setUpProtected("b", sampleContent(5))
+        let selection = FileSelection(paths: [first.path, second.path])
+        let grants = rig.grants
+        let observed = Mutex<SecureBytes?>(nil)
+        rig.unlocker.afterUnwrap.withLock {
+            $0 = { key in
+                observed.withLock { $0 = key }
+                grants.endAll(reason: .lock)
+            }
+        }
+        let request: ControlRequest = unprotect ? .unprotect(selection: selection) : .approve(selection: selection, seconds: 60)
+        #expect(isErrorCode(await rig.call(request), .denied))
+        #expect(rig.unlocker.unwrappedIDs.withLock { $0 } == [first.id])
+        let key = try #require(observed.withLock { $0 })
+        #expect(throws: SecureBytesError.wiped) { try key.withUnsafeBytes { _ in } }
+        #expect(grants.liveGrants().isEmpty)
+        for entry in [first, second] {
+            #expect(isSymlink(rig.linkPath(entry)))
+            #expect(rig.storedFile(entry)?.state == .active)
+        }
+    }
+
+    @Test func disconnectBeforeRenameRemovesStagedPlaintext() async throws {
+        let rig = try ControlRig()
+        let entry = try await rig.setUpProtected("a", sampleContent(5))
+        let directory = rig.linkPath(entry).deletingLastPathComponent()
+        @Sendable func staged() -> Bool {
+            let names = try? FileManager.default.contentsOfDirectory(atPath: directory.path(percentEncoded: false))
+            return names?.contains { $0.hasPrefix(".a.shisa-unprotect-") } == true
+        }
+        let peer = FakePeer(disconnected: staged)
+        let handler = rig.handler
+        Thread { handler.handle(.unprotect(selection: FileSelection(all: true)), peer: peer) }.start()
+        #expect(peer.waitForResponses(1))
+        #expect(isErrorCode(peer.sent.last ?? .ok, .denied))
+        #expect(rig.unlocker.unwrappedIDs.withLock { $0 } == [entry.id])
+        #expect(!staged())
+        #expect(isSymlink(rig.linkPath(entry)))
+        #expect(rig.storedFile(entry)?.state == .active)
+    }
+
+    @Test func disconnectDuringUnwrapPreventsExport() async throws {
+        let rig = try ControlRig()
+        let entry = try await rig.setUpProtected("a", sampleContent(5))
+        let peer = FakePeer()
+        rig.unlocker.afterUnwrap.withLock { $0 = { _ in peer.close() } }
+        let handler = rig.handler
+        Thread { handler.handle(.unprotect(selection: FileSelection(all: true)), peer: peer) }.start()
+        #expect(peer.waitForResponses(1))
+        #expect(isErrorCode(peer.sent.last ?? .ok, .denied))
+        #expect(isSymlink(rig.linkPath(entry)))
+        #expect(rig.storedFile(entry)?.state == .active)
     }
 
     @Test func selectedTimeAppliesToOneApproval() async throws {

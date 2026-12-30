@@ -100,8 +100,8 @@ struct LaunchctlRunner: CommandRunner {
         }
     }
 
-    @Test func temporaryIntegrityFailureUsesRestartAdvice() {
-        let failure = RuntimeChecks.integrityKeyUnavailable
+    @Test(arguments: [RuntimeChecks.integrityKeyUnavailable, RuntimeChecks.keychainUnavailable])
+    func temporaryIntegrityFailureUsesRestartAdvice(failure: RuntimeCheck) {
         var report = StatusReport(closed: .closed(failure))
         report.nativeCheck = failure
         let response = ControlResponse.status(report)

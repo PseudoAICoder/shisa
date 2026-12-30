@@ -231,6 +231,26 @@ final class AtomicCounter: Sendable {
         #expect(recovered == key)
     }
 
+    @Test(arguments: [false, true])
+    func unavailableKeychainDuringMigrationCanRetry(afterUpdate: Bool) throws {
+        let key = SymmetricKey(size: .bits256)
+        var stored = key.withUnsafeBytes { Data($0) }
+        var item = stored
+        #expect(throws: SecretItemError.unexpected(status: errSecNotAvailable)) {
+            try KeychainItemStore.upgrade(&item, matching: key, envelope: envelope(), update: { wrapped in
+                guard afterUpdate else { return errSecNotAvailable }
+                stored = wrapped
+                return errSecSuccess
+            }, readBack: {
+                #expect(afterUpdate)
+                try KeychainItemStore.check(errSecNotAvailable, service: service, account: SecretItemNames.integrityAccount)
+                return nil
+            })
+        }
+        #expect((stored.count > VaultSecrets.integrityKeyByteCount) == afterUpdate)
+        #expect(try envelope().load(&stored) == key)
+    }
+
     @Test func mismatchedLegacyItemIsNeverReplaced() throws {
         var legacy = Data(repeating: 1, count: 32)
         let expected = SymmetricKey(size: .bits256)

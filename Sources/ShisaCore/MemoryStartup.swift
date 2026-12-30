@@ -5,6 +5,16 @@ public enum MemoryStartup {
         let description: String
     }
 
+    /// Reserves locked memory for control connections before the daemon can issue grants.
+    public static func prepareForDaemon() throws {
+        try prepare()
+        do {
+            try SecureBytes.prepareControlReserve()
+        } catch {
+            throw PreparationError(description: "cannot lock memory for control connections: \(error)")
+        }
+    }
+
     /// Disables core dumps and checks that the process can allocate locked memory.
     public static func prepare() throws {
         var limit = rlimit(rlim_cur: 0, rlim_max: 0)

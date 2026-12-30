@@ -279,6 +279,21 @@ private final class Answers: Sendable {
         #expect(waitUntil { answers.all.last == (reopen ? .bytes(count: 9) : .failure(errno: EACCES)) })
     }
 
+    @Test func delayedOpenCanShareAnUpgradeGeneration() throws {
+        let daemon = FakeDaemon(delayFirstOpen: true)
+        let connection = connection(to: daemon)
+        connection.open()
+        defer { connection.close() }
+        let answers = Answers()
+        let caller = ModuleCaller(realUID: 501, effectiveUID: 501)
+        connection.send(.open(path: "/a", caller: caller, write: false, kind: .open), completion: answers.add)
+        try #require(waitUntil { daemon.hasDelayedReply })
+        connection.send(.open(path: "/a", caller: caller, write: false, kind: .upgrade), completion: answers.add)
+        try #require(waitUntil { answers.all == [.opened] })
+        daemon.releaseReplies()
+        #expect(waitUntil { answers.all == [.opened, .opened] })
+    }
+
     @Test func expiryRejectsALateOpenReply() throws {
         let daemon = FakeDaemon(delayFirstOpen: true)
         let events = EventRecorder()
