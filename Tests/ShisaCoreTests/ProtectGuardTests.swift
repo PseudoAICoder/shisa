@@ -45,6 +45,15 @@ import Testing
 
     static let request = ApprovalRequest(files: [], reason: .update, requestedSeconds: 0, created: Date())
 
+    @Test func countdownStartsWithThePromptAndStopsAtZero() throws {
+        let timer = PromptCountdown(timeout: 10)
+        #expect(timer.remaining(at: .now + .seconds(60)) == 10)
+        timer.mark()
+        let start = try #require(timer.time)
+        #expect(timer.remaining(at: start + .milliseconds(2500)) == 7.5)
+        #expect(timer.remaining(at: start + .seconds(11)) == 0)
+    }
+
     @Test func timeInTheQueueDoesNotCountAgainstThePromptLimit() async {
         let serial = SerialUnlocker(SlowUnlocker(seconds: 0.3))
         let start = Date()
@@ -58,6 +67,14 @@ import Testing
                 Issue.record("expected the answer of the prompt, got \(result)")
                 continue
             }
+        }
+    }
+
+    @Test func aLateAnswerBeforeTheFirstPollStillTimesOut() async {
+        let outcome = await TimedUnlock.run(SlowUnlocker(seconds: 0.05), Self.request, timeout: 0.01, poll: .seconds(1))
+        guard case .refused(.timedOut) = outcome else {
+            Issue.record("expected a timeout, got \(outcome)")
+            return
         }
     }
 

@@ -88,6 +88,10 @@ public protocol QueuingUnlocker: Unlocker {
 /// Asks an `Unlocker` with a time limit that starts when the prompt shows, so time in the queue of a `QueuingUnlocker`
 /// behind other prompts does not count. Gives `.refused(.timedOut)` when the limit passes.
 public enum TimedUnlock {
+    @TaskLocal private static var activeCountdown: PromptCountdown?
+
+    package static var countdown: PromptCountdown? { activeCountdown }
+
     public static func run(_ unlocker: any Unlocker, _ request: ApprovalRequest, timeout: TimeInterval,
                            poll: Duration = .milliseconds(100), onStart: @escaping @Sendable () -> Void = {}) async -> UnlockOutcome {
         await run(unlocker, request, timeout: timeout, queueTimeout: nil, poll: poll, onStart: onStart)
@@ -96,7 +100,7 @@ public enum TimedUnlock {
     static func run(_ unlocker: any Unlocker, _ request: ApprovalRequest, timeout: TimeInterval,
                     queueTimeout: TimeInterval?, poll: Duration = .milliseconds(100),
                     onStart: @escaping @Sendable () -> Void) async -> UnlockOutcome {
-        let start = PromptStart()
+        let start = PromptCountdown(timeout: timeout)
         let queued = ContinuousClock.now
         let begin: @Sendable () -> Void = {
             start.mark()
@@ -104,19 +108,24 @@ public enum TimedUnlock {
         }
         return await withTaskGroup(of: UnlockOutcome?.self) { group in
             group.addTask {
-                guard let queuing = unlocker as? any QueuingUnlocker else {
+                let outcome: UnlockOutcome = await $activeCountdown.withValue(start) {
+                    if let queuing = unlocker as? any QueuingUnlocker {
+                        return await queuing.unlock(request, onStart: begin)
+                    }
                     guard !Task.isCancelled else { return .refused(.cancelled) }
                     begin()
                     guard !Task.isCancelled else { return .refused(.cancelled) }
                     return await unlocker.unlock(request)
                 }
-                return await queuing.unlock(request, onStart: begin)
+                if let started = start.time, ContinuousClock.now - started >= .seconds(timeout) { return nil }
+                return outcome
             }
             group.addTask {
                 while !Task.isCancelled {
                     let now = ContinuousClock.now
                     if let started = start.time {
-                        if now - started >= .seconds(timeout) { return nil }
+                        try? await Task.sleep(until: started + .seconds(timeout), clock: .continuous)
+                        return nil
                     } else if let queueTimeout, now - queued >= .seconds(queueTimeout) {
                         return nil
                     }
@@ -131,12 +140,24 @@ public enum TimedUnlock {
     }
 }
 
-final class PromptStart: Sendable {
+package final class PromptCountdown: Sendable {
+    package let timeout: TimeInterval
+
+    package init(timeout: TimeInterval) {
+        self.timeout = timeout
+    }
+
+    package func remaining(at now: ContinuousClock.Instant = .now) -> TimeInterval {
+        guard let time else { return timeout }
+        let elapsed = (now - time) / .seconds(1)
+        return min(timeout, max(0, timeout - elapsed))
+    }
+
     private let started = Mutex<ContinuousClock.Instant?>(nil)
 
     var time: ContinuousClock.Instant? { started.withLock { $0 } }
 
-    func mark() {
+    package func mark() {
         started.withLock { $0 = ContinuousClock.now }
     }
 }

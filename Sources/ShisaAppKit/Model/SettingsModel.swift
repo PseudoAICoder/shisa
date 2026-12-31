@@ -38,7 +38,7 @@ enum SettingsDuration: CaseIterable {
 
     func timeBreakdown(_ text: String) -> String? {
         guard self == .maxApprove || self == .maxLease, let value = seconds(text) else { return nil }
-        return "\(value / 3600)h \(value / 60 % 60)m \(value % 60)s"
+        return PromptText.timeBreakdown(seconds: value)
     }
 
     func seconds(_ text: String) -> Int? {
@@ -103,7 +103,14 @@ final class SettingsModel {
         hasEdits && !isBusy && issue != .changedOnDisk && editedConfig != nil
     }
 
+    var approvalTimeTooShort: Bool {
+        guard let window = SettingsDuration.window.seconds(durations[.window] ?? ""),
+              let maximum = SettingsDuration.maxApprove.seconds(durations[.maxApprove] ?? "") else { return false }
+        return maximum < window
+    }
+
     private var editedConfig: Config? {
+        guard !approvalTimeTooShort else { return nil }
         var config = Config(gateMode: gateMode)
         for duration in SettingsDuration.allCases {
             guard let text = durations[duration], let seconds = duration.seconds(text) else { return nil }

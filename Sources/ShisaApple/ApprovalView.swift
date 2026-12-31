@@ -13,6 +13,7 @@ struct ApprovalView: View {
     @Environment(\.appearsActive) private var appearsActive
 
     let presentation: ApprovalPresentation
+    let countdown: PromptCountdown?
     let context: LAContext?
     let fallback: () -> Void
     let cancel: () -> Void
@@ -40,6 +41,10 @@ struct ApprovalView: View {
                     Text(verbatim: presentation.title).font(.title2.bold())
                         .accessibilityAddTraits(.isHeader)
                 }
+                if let countdown, countdown.timeout > 0 {
+                    Spacer(minLength: 0)
+                    CountdownRing(countdown: countdown)
+                }
             }
             Text(verbatim: presentation.detail).fixedSize(horizontal: false, vertical: true)
             if !presentation.sections.isEmpty {
@@ -58,23 +63,20 @@ struct ApprovalView: View {
                 HStack(spacing: 12) {
                     Text("Access time").fontWeight(.medium)
                     Spacer()
-                    if seconds > presentation.maximumSeconds {
-                        Text(PromptText.duration(seconds: seconds))
-                        Button("Shorten to 15 min") { select(presentation.maximumSeconds) }
-                    } else {
-                        if initial > presentation.maximumSeconds {
-                            Button("Restore") { select(initial) }
-                        }
-                        Text(SettingsDial.Unit.seconds.description(seconds)).monospacedDigit()
-                        SettingsDial(title: "Access time", unit: .seconds, value: seconds,
-                                     defaultValue: min(initial, presentation.maximumSeconds), savedValue: nil,
-                                     maximum: presentation.maximumSeconds, group: dials) { value in
-                            guard (selection ?? initial) <= presentation.maximumSeconds else { return }
-                            select(value)
-                        }
-                        .frame(width: 120, height: 28)
-                        .help("Drag left or right to change the time for this approval only.")
+                    VStack(alignment: .trailing, spacing: 2) {
+                        Text(SettingsDial.Unit.seconds.description(seconds))
+                        Text(PromptText.timeBreakdown(seconds: seconds))
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
                     }
+                    .monospacedDigit()
+                    SettingsDial(title: "Access time", unit: .seconds, value: seconds,
+                                 defaultValue: initial, savedValue: nil,
+                                 maximum: presentation.maximumSeconds, group: dials) { value in
+                        select(value)
+                    }
+                    .frame(width: 120, height: 28)
+                    .help("Drag left or right to change the time for this approval only.")
                 }
             }
             if let warning = presentation.warning {
@@ -222,5 +224,30 @@ private struct AuthenticationIcon: NSViewRepresentable {
 
     func sizeThatFits(_ proposal: ProposedViewSize, nsView: LAAuthenticationView, context: Context) -> CGSize? {
         nsView.fittingSize
+    }
+}
+
+private struct CountdownRing: View {
+    let countdown: PromptCountdown
+
+    var body: some View {
+        TimelineView(.periodic(from: .now, by: 0.1)) { _ in
+            let remaining = countdown.remaining()
+            let seconds = Int(remaining.rounded(.up))
+            ZStack {
+                Circle().stroke(.secondary.opacity(0.2), lineWidth: 3)
+                Circle()
+                    .trim(from: 0, to: remaining / countdown.timeout)
+                    .stroke(Color.accentColor, style: StrokeStyle(lineWidth: 3, lineCap: .round))
+                    .rotationEffect(.degrees(-90))
+                Text(String(seconds))
+                    .font(.headline.monospacedDigit())
+            }
+            .frame(width: 36, height: 36)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("Time left to answer")
+            .accessibilityValue(Text(PromptText.duration(seconds: seconds)))
+        }
+        .help("Seconds before this prompt closes.")
     }
 }
