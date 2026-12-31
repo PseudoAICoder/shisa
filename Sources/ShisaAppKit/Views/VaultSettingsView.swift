@@ -109,6 +109,7 @@ struct VaultSettingsView: View {
         )
         let defaultSeconds = Config()[keyPath: setting.field]
         let savedSeconds = model.savedSeconds(for: setting)
+        let tooShort = setting == .maxApprove && model.approvalTimeTooShort
         let range = "Enter a whole number from 1 to \(setting.maximum.formatted())."
         return LabeledContent {
             HStack {
@@ -116,6 +117,7 @@ struct VaultSettingsView: View {
                     HStack {
                         TextField("Seconds", text: text)
                             .labelsHidden()
+                            .foregroundStyle(tooShort ? Color.red : Color.primary)
                             .multilineTextAlignment(.trailing)
                             .monospacedDigit()
                             .frame(width: 72)
@@ -143,6 +145,8 @@ struct VaultSettingsView: View {
             Text(help)
             if setting.seconds(text.wrappedValue) == nil {
                 Text(range).foregroundStyle(.red)
+            } else if tooShort {
+                Text("Maximum approval time must be at least as long as default access time.").foregroundStyle(.red)
             }
         }
     }

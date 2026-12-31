@@ -3,6 +3,10 @@ import Foundation
 /// The texts shown to the user. The system shows a prompt as "shisad is trying to <reason>.", so every reason is a
 /// verb phrase that completes that sentence.
 public enum PromptText {
+    public static func timeBreakdown(seconds: Int) -> String {
+        "\(seconds / 3600)h \(seconds / 60 % 60)m \(seconds % 60)s"
+    }
+
     public static func reason(for request: ApprovalRequest) -> String {
         reason(for: request, accessSeconds: nil)
     }

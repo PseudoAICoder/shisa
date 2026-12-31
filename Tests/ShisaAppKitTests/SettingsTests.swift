@@ -47,6 +47,13 @@ import Testing
         let model = SettingsModel(client: daemon.client(home: home.root))
         await model.loadIfNeeded()
 
+        model.durations[.maxApprove] = "59"
+        #expect(model.approvalTimeTooShort && !model.canSave)
+        await model.save()
+        model.durations[.window] = "59"
+        #expect(!model.approvalTimeTooShort && model.canSave)
+        model.discardEdits()
+
         for duration in SettingsDuration.allCases {
             let tooLarge = String(duration.maximum + 1)
             for invalid in ["", "0", "-1", "1.5", "abc", tooLarge] {

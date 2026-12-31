@@ -34,7 +34,7 @@ extension ControlHandler {
         let expansion = expand(targets)
         let session = try requireApproval(targets, companions: expansion, reason: .approve(endOnLock: endOnLock),
                                           seconds: initial, source: "approve", maximumSeconds: settings.maxApproveSeconds, peer: peer)
-        let lifetime = session.accessSeconds.map { min(settings.maxApproveSeconds, Config.maxWindowSeconds, max(1, $0)) } ?? initial
+        let lifetime = session.accessSeconds.map { min(settings.maxApproveSeconds, max(1, $0)) } ?? initial
         let decrypted = try decryptAll(session, Unlocking.all(targets, expansion), source: "approve",
                                        epoch: epoch, endOnLock: endOnLock, peer: peer)
         let until = Date().addingTimeInterval(TimeInterval(lifetime))

@@ -8,6 +8,7 @@ public struct GateSettings: Equatable, Sendable {
     public var mode: GateMode
     public var hold: TimeInterval
     public var window: TimeInterval
+    public private(set) var maxApproveSeconds = Config().maxApproveSeconds
     public var queueWait: TimeInterval
 
     public init(mode: GateMode, hold: TimeInterval, window: TimeInterval, queueWait: TimeInterval = TimeInterval(Config().openQueueSeconds)) {
@@ -20,6 +21,11 @@ public struct GateSettings: Equatable, Sendable {
     public init(config: Config) {
         self.init(mode: config.gateMode, hold: TimeInterval(config.holdSeconds), window: TimeInterval(config.windowSeconds),
                   queueWait: TimeInterval(config.openQueueSeconds))
+        maxApproveSeconds = min(Config.maxCapSeconds, max(1, config.maxApproveSeconds))
+    }
+
+    var defaultAccessSeconds: Int {
+        Int(min(TimeInterval(maxApproveSeconds), max(1, window.rounded(.up))))
     }
 }
 
@@ -360,7 +366,8 @@ public final class Gate: Sendable {
             let all = pending.companions()
             let companions = all.removing(Set(all.files.map(\.id).filter { grants.liveGrant($0) != nil }))
             let request = ApprovalRequest(files: [file], companions: companions, reason: .open,
-                                          requestedSeconds: Int(settings.window.rounded(.up)), created: clock.now())
+                                          requestedSeconds: settings.defaultAccessSeconds, created: clock.now(),
+                                          maximumSeconds: settings.maxApproveSeconds)
             let outcome = await TimedUnlock.run(unlocker, request, timeout: settings.hold,
                                                 queueTimeout: pending.retry ? settings.queueWait : nil) {
                 guard self.markStarted(pending) else { return }
@@ -405,7 +412,8 @@ public final class Gate: Sendable {
         let with: [String: JSONValue] = ["with": .string(file.path)]
         switch outcome {
         case .approved(let session):
-            let seconds = session.accessSeconds.map { Double(min(Config.maxWindowSeconds, max(1, $0))) } ?? settings.window
+            let requested = session.accessSeconds ?? settings.defaultAccessSeconds
+            let seconds = Double(min(settings.maxApproveSeconds, max(1, requested)))
             let until = clock.now().addingTimeInterval(seconds)
             let ids = [file.id] + companions.map(\.id)
             func checkAccess() throws {

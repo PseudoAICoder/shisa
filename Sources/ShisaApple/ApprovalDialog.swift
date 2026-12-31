@@ -6,6 +6,7 @@ import SwiftUI
 @MainActor
 final class ApprovalDialog {
     private let authentication: AuthenticationContext
+    private let countdown = TimedUnlock.countdown
     private let presentation: ApprovalPresentation
     private var panel: NSPanel?
     private var reply: CheckedContinuation<ApprovalResult, Never>?
@@ -38,7 +39,7 @@ final class ApprovalDialog {
     }
 
     private func show(_ context: LAContext?) {
-        let view = ApprovalView(presentation: presentation, context: context, fallback: { [weak self] in
+        let view = ApprovalView(presentation: presentation, countdown: countdown, context: context, fallback: { [weak self] in
             self?.useSystemDialog()
         }, cancel: { [weak self] in
             self?.cancel()

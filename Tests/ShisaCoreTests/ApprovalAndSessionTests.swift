@@ -202,6 +202,18 @@ final class RecordingReporter: EventReporter {
 }
 
 @Suite struct RetryNotificationTests {
+    @Test(arguments: [1, 3600])
+    func openRespectsApprovalLimit(_ maximum: Int) throws {
+        let settings = GateSettings(config: Config(windowSeconds: 90, maxApproveSeconds: maximum))
+        let fixture = try GateFixture(settings: settings, accessSeconds: maximum == 1 ? nil : 4000)
+        let entry = fixture.ref(fixture.entries[0])
+        #expect(fixture.gate.open(entry, callerUID: getuid()) == .granted)
+        let request = try #require(fixture.approver.requests.withLock { $0.first })
+        #expect(request.maximumSeconds == maximum)
+        #expect(request.requestedSeconds == min(90, maximum))
+        #expect(fixture.lines(.approved).first?["seconds"] == .number(Double(maximum)))
+    }
+
     @Test func retryApprovalNotifiesOnce() async throws {
         let reporter = RecordingReporter()
         let fixture = try GateFixture(step: .after(0.1, .approved), settings: GateSettings(mode: .retry, hold: 2, window: 60),
